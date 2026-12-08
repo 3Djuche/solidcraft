@@ -834,9 +834,10 @@ fn overhanging(i: TOut) -> bool {
 fn thickness_shaded(i: TOut) -> bool {
     if (i.hv == 0u) { return false; }
     if (u.pull.y <= 0.5) { return true; }
-    let eps = 1e-4 * max(u.ana.z - u.ana.y, 1e-6);
-    if (i.v > u.ana.z + eps) { return true; }
-    return u.pull.x > 0.5 && i.v < u.ana.y - eps;
+    let eps_min = 1e-5 * max(abs(u.ana.z), 1e-3);
+    if (i.v > u.ana.z + eps_min) { return true; }
+    let eps_max = 1e-5 * max(abs(u.ana.y), 1e-3);
+    return u.pull.x > 0.5 && i.v < u.ana.y - eps_max;
 }
 
 /// Surface analysis colours, with `k` the surface's curvature worked out by the caller.
@@ -864,13 +865,14 @@ fn analysis(i: TOut, k: f32) -> vec4<f32> {
     if (u.ana.x > 7.5) {
         // Thickness Analysis: negated thickness on the curvature ramp from `ana.y` (-thick_end)
         // to `ana.z` (-min), with out-of-range regions clipped and contrast-hatched in every mode.
-        let eps = 1e-4 * max(u.ana.z - u.ana.y, 1e-6);
-        if (i.v > u.ana.z + eps) {
+        let eps_min = 1e-5 * max(abs(u.ana.z), 1e-3);
+        if (i.v > u.ana.z + eps_min) {
             // Below `min`: black with always-on +45 degree light hatch.
             let c = clip_hatch(i, u.ana_c[8].rgb, u.ana_c[9].rgb, 1.0);
             return out_color(vec4<f32>(c, 1.0));
         }
-        if (u.pull.x > 0.5 && i.v < u.ana.y - eps) {
+        let eps_max = 1e-5 * max(abs(u.ana.y), 1e-3);
+        if (u.pull.x > 0.5 && i.v < u.ana.y - eps_max) {
             // Above `max` (only when `max` is set): shaded white with always-on -45 degree dark hatch.
             let c = clip_hatch(i, u.ana_c[9].rgb, u.ana_c[8].rgb, -1.0);
             return out_color(vec4<f32>(c * lit, 1.0));

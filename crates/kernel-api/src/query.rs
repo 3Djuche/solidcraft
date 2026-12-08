@@ -149,17 +149,15 @@ pub trait Queries: Backend {
         radius: f64,
         accept: f64,
     ) -> (Option<(f64, usize, Vec3)>, Vec<usize>);
-    /// Shrunk inscribed-ball radius `|q - p|^2 / (2 n.(q - p))` when `q` shrinks the ball tangent
-    /// at `p` with inward normal `n`.
-    fn query_shrink_ball_radius(&self, p: Vec3, n: Vec3, q: Vec3, r: f64, accept: f64) -> Option<f64>;
-    /// Manifold edges whose adjacent faces meet convexly by more than `min_angle_rad` radians.
-    fn query_sharp_convex_edges(&self, query: &Self::Query<'_>, min_angle_rad: f64, accept: f64) -> Vec<usize>;
-    /// Whether `p` lies within `margin` mm of any edge in `edges`.
-    fn query_point_near_edges(&self, query: &Self::Query<'_>, edges: &[usize], p: Vec3, margin: f64) -> bool;
-    /// Conformingly subdivide coarse flat or straight-ruling triangles of `source` for analysis
-    /// sampling so planar faces gain interior vertices while keeping `0..source.positions.len()`
-    /// untouched.
-    fn subdivide_flat_edges(&self, source: &cad_mesh::Mesh, max_edge: f64, max_verts: usize) -> Option<cad_mesh::Mesh>;
+    /// Parameter spans `[t_lo, t_hi]` along manifold edges whose adjacent faces meet convexly by
+    /// more than `min_angle_rad` radians.
+    fn query_sharp_convex_edges(&self, query: &Self::Query<'_>, min_angle_rad: f64, accept: f64) -> Vec<(usize, [f64; 2])>;
+    /// Whether `p` lies within `margin` mm of any edge span `(edge, [t_lo, t_hi])` in `edges`.
+    fn query_point_near_edges(&self, query: &Self::Query<'_>, edges: &[(usize, [f64; 2])], p: Vec3, margin: f64) -> bool;
+    /// Conformingly subdivide coarse planar or straight-ruling triangles of `source` (decided from
+    /// `record`'s exact face surfaces) for analysis sampling so planar faces gain interior vertices
+    /// while keeping `0..source.positions.len()` untouched.
+    fn subdivide_flat_edges(&self, source: &cad_mesh::Mesh, record: &Brep, max_edge: f64, max_verts: usize) -> Option<cad_mesh::Mesh>;
 
     /// Whether face `face`'s NURBS form turns its natural normal against its surface's: a
     /// shell's `forward` is about the face's surface, so the side the form is used on is

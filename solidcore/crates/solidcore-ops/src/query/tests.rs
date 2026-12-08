@@ -835,6 +835,16 @@ fn t_junction_shrinking_ball_reaches_exact_2_50mm() {
             "ball from {pt:?} r={r0}: best={b0:?} untested={bu:?}"
         );
     }
+    let shrink = |q_pt: Vec3, r: f64| -> Option<f64> {
+        let (dx, dy, dz) = (q_pt.x - p.x, q_pt.y - p.y, q_pt.z - p.z);
+        let d2 = dx * dx + dy * dy + dz * dz;
+        let proj = n.x * dx + n.y * dy + n.z * dz;
+        if !(d2 > accept * accept && proj > accept) {
+            return None;
+        }
+        let next = d2 / (2.0 * proj);
+        (next.is_finite() && next > 0.0 && next < r).then_some(next)
+    };
     let mut r = 0.5 * ray_t;
     for _ in 0..32 {
         let tol = (1e-4 * r).max(1e-5);
@@ -845,14 +855,10 @@ fn t_junction_shrinking_ball_reaches_exact_2_50mm() {
         if d >= r - tol {
             break;
         }
-        let Some(r_next) = Query::shrink_ball_radius(p, n, pt, r, accept) else {
+        let Some(r_next) = shrink(pt, r) else {
             break;
         };
-        let dr = r - r_next;
         r = r_next;
-        if dr <= tol {
-            break;
-        }
     }
     assert!((2.0 * r - 2.5).abs() < 1e-3, "diameter = {}", 2.0 * r);
 }

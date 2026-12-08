@@ -460,7 +460,7 @@ fn thickness(s: &mut Session, p: &Value) -> Result<Value> {
     let left_out: Vec<String> = shown.iter().skip(MAX_BODIES).map(|b| b.name.clone()).collect();
     let measured: Vec<&solidcraft_doc::ModelBody> = shown.iter().copied().take(MAX_BODIES).collect();
     let window = crate::on_window_thread();
-    let shares = if window { Vec::new() } else { thickness_shares(&measured, method) };
+    let shares = if window { Vec::new() } else { thickness_shares(&measured, method, edge_margin) };
     let mut bodies = Vec::new();
     let mut measuring = Vec::new();
     for (k, b) in measured.iter().enumerate() {
@@ -522,6 +522,9 @@ const MAX_BALL_ITERS: usize = 32;
 /// Dihedral angle threshold (5 degrees) past which an outward edge counts as a sharp convex edge
 /// for `edge_margin` exclusion.
 const SHARP_CONVEX_ANGLE_RAD: f64 = 5.0 * std::f64::consts::PI / 180.0;
+/// Geometric crease threshold (~0.06 degrees) past which an outward edge admits no positive
+/// tangent inscribed sphere strictly on the edge vertex.
+const CONVEX_CREASE_ANGLE_RAD: f64 = 1e-3;
 /// Most threads a Thickness analysis measures its bodies on beside the window.
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_THICKNESS_WORKERS: usize = 4;
@@ -570,7 +573,7 @@ impl ThicknessBudget {
 
 /// The share of a Thickness analysis's work each of `bodies` (the ones it measures) may do ([`ThicknessBudget::shares`]): a body that is not a closed solid needs
 /// none.
-fn thickness_shares(bodies: &[&solidcraft_doc::ModelBody], method: crate::ThicknessMethod) -> Vec<ThicknessBudget> {
+fn thickness_shares(bodies: &[&solidcraft_doc::ModelBody], method: crate::ThicknessMethod, edge_margin: f64) -> Vec<ThicknessBudget> {
     let needs: Vec<usize> = bodies
         .iter()
         .map(|b| {
@@ -579,7 +582,10 @@ fn thickness_shares(bodies: &[&solidcraft_doc::ModelBody], method: crate::Thickn
             }
             let faces = solidcraft_kernel::query::Query::of(&b.body).record().faces.len();
             match method {
-                crate::ThicknessMethod::Ray => b.mesh().positions.len().saturating_mul(faces + THICKNESS_RAY_COST),
+                crate::ThicknessMethod::Ray => {
+                    let pts = if edge_margin > 0.0 { b.mesh().positions.len().max(MAX_BALL_SUBDIV_VERTS) } else { b.mesh().positions.len() };
+                    pts.saturating_mul(faces + THICKNESS_RAY_COST)
+                }
                 crate::ThicknessMethod::Ball => {
                     // Rolling-ball mode subdivides coarse planar faces up to `MAX_BALL_SUBDIV_VERTS`
                     // and runs several closed-form shrinking-ball steps per point.
@@ -670,7 +676,7 @@ impl Session {
             .iter()
             .find(|m| {
                 m.body == b.name
-                    && std::sync::Arc::ptr_eq(&m.source_mesh, &mesh)
+                    && std::ptr::eq(m.source_mesh.as_ptr(), std::sync::Arc::as_ptr(&mesh))
                     && m.method == method
                     && m.edge_margin.to_bits() == edge_margin.to_bits()
                     && !(m.stopped && m.request != self.thickness_request)
@@ -695,11 +701,11 @@ impl Session {
         if crate::on_window_thread() {
             return self.thickness_kept(b);
         }
-        let (method, _) = self.thickness_settings();
+        let (method, edge_margin) = self.thickness_settings();
         let budget = self.world_state().ok().and_then(|st| {
             let shown = self.thickness_bodies(&st);
             let k = shown.iter().position(|m| m.name == b.name)?;
-            thickness_shares(&shown, method).get(k).copied()
+            thickness_shares(&shown, method, edge_margin).get(k).copied()
         });
         let budget = budget.unwrap_or_else(|| ThicknessBudget::share(1));
         Some(self.thickness_map_within(b, budget))
@@ -776,17 +782,22 @@ impl Session {
     }
 }
 
+/// Whether something outside `m` itself (the model or an undo step) still holds `m.source_mesh`.
+/// When `m.mesh` is the same allocation as `m.source_mesh` (unsubdivided ray map), `m.mesh`
+/// accounts for one strong count of its own.
+fn source_mesh_alive(m: &crate::ThicknessMap) -> bool {
+    let own_ref = usize::from(std::ptr::eq(m.source_mesh.as_ptr(), std::sync::Arc::as_ptr(&m.mesh)));
+    m.source_mesh.strong_count() > own_ref
+}
+
 /// Keep `made` beside the measurements already kept. A map is kept while something else holds
-/// its mesh: the model, or an undo step (whose mesh is much larger than the map), so every body
-/// shown keeps its own however many.
+/// its source mesh (the model or an undo step), bounded to at most one entry per
+/// `(body, source_mesh, method)` so changing `edge_margin` replaces the previous margin map
+/// while toggling methods or changing `min`/`max`/`focus` keeps reuse.
 fn keep_thickness(kept: &Kept, made: std::sync::Arc<crate::ThicknessMap>) {
     let mut maps = kept.maps.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     maps.retain(|m| {
-        std::sync::Arc::strong_count(&m.source_mesh) > 1
-            && !(m.body == made.body
-                && std::sync::Arc::ptr_eq(&m.source_mesh, &made.source_mesh)
-                && m.method == made.method
-                && m.edge_margin.to_bits() == made.edge_margin.to_bits())
+        source_mesh_alive(m) && !(m.body == made.body && std::ptr::eq(m.source_mesh.as_ptr(), made.source_mesh.as_ptr()) && m.method == made.method)
     });
     maps.push(made);
     kept.count.fetch_add(1, std::sync::atomic::Ordering::Release);
@@ -834,7 +845,7 @@ impl ThicknessJob {
         let spawned = std::thread::Builder::new().name("thickness".into()).spawn(move || {
             let body = |name: &String| st.bodies.iter().find(|b| &b.name == name);
             let shown: Vec<&solidcraft_doc::ModelBody> = all.iter().filter_map(body).collect();
-            let shares = thickness_shares(&shown, method);
+            let shares = thickness_shares(&shown, method, edge_margin);
             let share = |name: &String| shown.iter().position(|b| &b.name == name).and_then(|k| shares.get(k).copied());
             // The bodies are shared out over a few threads of their own, each taking the next.
             let workers = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, MAX_THICKNESS_WORKERS)).min(names.len().max(1));
@@ -919,7 +930,7 @@ fn stopped_map(
         thickness: vec![f64::NAN; n],
         face: point_faces(&mesh),
         values: std::sync::Arc::new(vec![f32::NAN; n]),
-        source_mesh: mesh.clone(),
+        source_mesh: std::sync::Arc::downgrade(&mesh),
         mesh,
         method,
         edge_margin,
@@ -1044,9 +1055,25 @@ fn display_values(mesh: &solidcraft_geom::Mesh, thickness: &[f64], face: &[u32],
 /// are sampled and coloured accurately without exceeding the measurement budget.
 const MAX_BALL_SUBDIV_VERTS: usize = 1_200;
 
+/// Shrunk inscribed-ball radius `|q - p|^2 / (2 n.(q - p))` for a sphere tangent at `p` with
+/// inward unit normal `n` that passes through boundary point `q`. Returns `None` when `q` does
+/// not lie strictly on the inward side of the tangent plane, coincides with `p` within `accept`,
+/// or does not strictly shrink `r`.
+fn shrink_ball_radius(p: Vec3, n: Vec3, q: Vec3, r: f64, accept: f64) -> Option<f64> {
+    let (dx, dy, dz) = (q.x - p.x, q.y - p.y, q.z - p.z);
+    let d2 = dx * dx + dy * dy + dz * dz;
+    let proj = n.x * dx + n.y * dy + n.z * dz;
+    if !(d2.is_finite() && proj.is_finite() && d2 > accept * accept && proj > accept) {
+        return None;
+    }
+    let next = d2 / (2.0 * proj);
+    (next.is_finite() && next > 0.0 && next < r).then_some(next)
+}
+
 /// Measure [`crate::ThicknessMap`] for body `b` at points of `source_mesh`, its display mesh
-/// (subdivided on coarse flat/ruling faces in rolling-ball mode), within `budget`, using `method`
-/// (`Ray` or `Ball`) and excluding points within `edge_margin` of a sharp convex edge.
+/// (subdivided on coarse planar/ruling faces in rolling-ball mode or when `edge_margin > 0`),
+/// within `budget`, using `method` (`Ray` or `Ball`) and excluding points within `edge_margin` of
+/// a sharp convex edge.
 fn measure_thickness(
     b: &solidcraft_doc::ModelBody,
     source_mesh: std::sync::Arc<solidcraft_geom::Mesh>,
@@ -1054,11 +1081,12 @@ fn measure_thickness(
     method: crate::ThicknessMethod,
     edge_margin: f64,
 ) -> crate::ThicknessMap {
+    let is_ball = method == crate::ThicknessMethod::Ball;
     let orig_n = source_mesh.positions.len();
-    let mesh = if method == crate::ThicknessMethod::Ball && !b.body.is_mesh() && b.is_closed() {
+    let mesh = if (is_ball || edge_margin > 0.0) && !b.body.is_mesh() && b.is_closed() {
+        let q_sub = solidcraft_kernel::query::Query::of(&b.body);
         let max_edge = (b.body.size() / 14.0).clamp(0.5, 3.0);
-        solidcraft_kernel::query::Query::subdivide_flat_edges(&source_mesh, max_edge, MAX_BALL_SUBDIV_VERTS)
-            .map_or_else(|| source_mesh.clone(), std::sync::Arc::new)
+        q_sub.subdivide_flat_edges(&source_mesh, max_edge, MAX_BALL_SUBDIV_VERTS).map_or_else(|| source_mesh.clone(), std::sync::Arc::new)
     } else {
         source_mesh.clone()
     };
@@ -1086,55 +1114,88 @@ fn measure_thickness(
         let faces = q.record().faces.len().max(1);
         let accept = (b.body.ray_tolerance().max(b.body.size() * 1e-9) * 10.0).max(1e-9);
         let near = accept.max(b.body.size() * 1e-6);
-        let is_ball = method == crate::ThicknessMethod::Ball;
         let mut order = measuring_order(&face);
-        if is_ball && n > orig_n {
+        if n > orig_n {
             // Put newly subdivided interior vertices ahead of original boundary vertices so
             // face interiors are sampled first under budget limits.
             order.sort_by_key(|&i| i < orig_n);
         }
-        if edge_margin > 0.0 || is_ball {
+        if edge_margin > 0.0 {
             let sharp = q.sharp_convex_edges(SHARP_CONVEX_ANGLE_RAD, near);
             if !sharp.is_empty() {
-                if edge_margin > 0.0 {
-                    order.retain(|&i| {
+                let edge_cost = sharp.len();
+                let mut kept_order = Vec::with_capacity(order.len());
+                let mut checked = 0usize;
+                'margin: for chunk in order.chunks(THICKNESS_BATCH) {
+                    if solidcraft_doc::progress::cancelled() {
+                        break;
+                    }
+                    for &i in chunk {
+                        if spent[0].saturating_add(edge_cost) > budget.face_tests {
+                            over_budget += order.len().saturating_sub(checked);
+                            break 'margin;
+                        }
+                        spent[0] += edge_cost;
+                        checked += 1;
                         let excluded = mesh.positions.get(i).is_some_and(|&p| q.point_near_edges(&sharp, p, edge_margin));
                         if excluded {
                             if let Some(slot) = near_edge_mask.get_mut(i) {
                                 *slot = true;
                             }
                             near_edge_count += 1;
+                        } else {
+                            kept_order.push(i);
                         }
-                        !excluded
-                    });
-                } else {
-                    // Any point lying strictly on a sharp convex edge (> 5° outward turn) has an
-                    // exact inscribed sphere radius of 0; record it directly without spending rays
-                    // or shrinking-ball iterations.
-                    order.retain(|&i| {
-                        let Some(&p) = mesh.positions.get(i) else { return false };
-                        if q.point_near_edges(&sharp, p, near) {
+                    }
+                }
+                order = kept_order;
+            }
+        }
+        if is_ball && !order.is_empty() && !solidcraft_doc::progress::cancelled() {
+            // Any point lying strictly on a convex crease (> CONVEX_CREASE_ANGLE_RAD outward
+            // turn) has an exact inscribed sphere radius of 0; record it directly without spending
+            // rays or shrinking-ball iterations, separating this geometric crease decision from
+            // the user-facing 5-degree `edge_margin` threshold.
+            let creases = q.sharp_convex_edges(CONVEX_CREASE_ANGLE_RAD, near);
+            if !creases.is_empty() {
+                let edge_cost = creases.len();
+                let mut kept_order = Vec::with_capacity(order.len());
+                let mut checked = 0usize;
+                'crease: for chunk in order.chunks(THICKNESS_BATCH) {
+                    if solidcraft_doc::progress::cancelled() {
+                        break;
+                    }
+                    for &i in chunk {
+                        if spent[0].saturating_add(edge_cost) > budget.face_tests {
+                            over_budget += order.len().saturating_sub(checked);
+                            break 'crease;
+                        }
+                        spent[0] += edge_cost;
+                        checked += 1;
+                        let Some(&p) = mesh.positions.get(i) else { continue };
+                        if q.point_near_edges(&creases, p, near) {
                             if let Some(slot) = thickness.get_mut(i) {
                                 *slot = 0.0;
                             }
                             if let Some(slot) = centers.get_mut(i) {
                                 *slot = Some([p.x, p.y, p.z]);
                             }
-                            false
                         } else {
-                            true
+                            kept_order.push(i);
                         }
-                    });
+                    }
                 }
+                order = kept_order;
             }
         }
         let unit_cost = faces + THICKNESS_RAY_COST;
         let ball_cost = faces + 64;
-        let ray_face_budget = if is_ball && budget.face_tests >= 2 * unit_cost { budget.face_tests / 3 } else { budget.face_tests };
+        let remaining_face_budget = budget.face_tests.saturating_sub(spent[0]);
+        let ray_face_budget = if is_ball && remaining_face_budget >= 2 * unit_cost { remaining_face_budget / 3 } else { remaining_face_budget };
         let ray_general_budget = if is_ball && budget.general_rays >= 3 { budget.general_rays / 3 } else { budget.general_rays };
         let affordable = ray_face_budget / unit_cost;
         let chosen: Vec<usize> = order.iter().copied().take(affordable).collect();
-        over_budget = order.len() - chosen.len();
+        over_budget += order.len() - chosen.len();
         let position = |i: usize| mesh.positions.get(i).copied();
         let mut inward: std::collections::HashMap<usize, (Vec3, Vec3)> = std::collections::HashMap::new();
         let mut exact: Vec<usize> = Vec::new();
@@ -1247,7 +1308,7 @@ fn measure_thickness(
                 // Warm-start upper bound from the previous converged contact point on this face:
                 // any real boundary point gives a valid upper bound on the inscribed radius.
                 if let Some(&prev_q) = last_hit_by_face.get(&own_face)
-                    && let Some(r_warm) = solidcraft_kernel::query::Query::shrink_ball_radius(p, n_in, prev_q, r, accept)
+                    && let Some(r_warm) = shrink_ball_radius(p, n_in, prev_q, r, accept)
                 {
                     r = r_warm;
                 }
@@ -1277,12 +1338,18 @@ fn measure_thickness(
                             break;
                         }
                         spent[1] += 1;
-                        if let Ok(Some(c)) = b.body.closest_to_point(&untested, &[], [center.x, center.y, center.z])
-                            && c.distance.is_finite()
-                            && c.distance < r
-                            && best_q.is_none_or(|(d, _)| c.distance < d)
-                        {
-                            best_q = Some((c.distance, Vec3::new(c.to[0], c.to[1], c.to[2])));
+                        match b.body.closest_to_point(&untested, &[], [center.x, center.y, center.z]) {
+                            Ok(Some(c)) if c.distance.is_finite() => {
+                                if c.distance < r && best_q.is_none_or(|(d, _)| c.distance < d) {
+                                    best_q = Some((c.distance, Vec3::new(c.to[0], c.to[1], c.to[2])));
+                                }
+                            }
+                            Ok(None) => {}
+                            Ok(Some(_)) | Err(_) => {
+                                // Solver refused or returned a non-finite distance on an untested
+                                // face: cannot claim the ball is clear, leave the point unsettled.
+                                break;
+                            }
                         }
                     }
                     match best_q {
@@ -1294,18 +1361,14 @@ fn measure_thickness(
                             settled = true;
                             break;
                         }
-                        Some((_, q_pt)) => match solidcraft_kernel::query::Query::shrink_ball_radius(p, n_in, q_pt, r, accept) {
+                        Some((_, q_pt)) => match shrink_ball_radius(p, n_in, q_pt, r, accept) {
                             Some(r_next) => {
-                                let delta_r = r - r_next;
                                 r = r_next;
                                 last_q = Some(q_pt);
-                                if delta_r <= tol {
-                                    settled = true;
-                                    break;
-                                }
                             }
                             None => {
-                                settled = true;
+                                // A point strictly inside the ball (`d < r - tol`) failed to
+                                // produce a smaller positive radius: cannot claim `r` is clear.
                                 break;
                             }
                         },
@@ -1340,7 +1403,7 @@ fn measure_thickness(
     let values = std::sync::Arc::new(display_values(&mesh, &thickness, &face, &near_edge_mask));
     crate::ThicknessMap {
         body: b.name.clone(),
-        source_mesh,
+        source_mesh: std::sync::Arc::downgrade(&source_mesh),
         mesh,
         thickness,
         face,
@@ -2668,8 +2731,71 @@ mod tests {
         );
         let all = thicknesses(&s);
         assert!((all.iter().copied().fold(f64::INFINITY, f64::min) - 6.0).abs() < 1e-9, "{all:?}");
-        // A measurement is kept only while something else (the model, an undo step) keeps its mesh.
-        assert!(s.thickness.lock().unwrap().iter().all(|m| std::sync::Arc::strong_count(&m.mesh) > 1));
+        // A measurement is kept only while something else (the model, an undo step) keeps its
+        // source mesh, and an orphaned entry (whose source mesh is dropped) is pruned on the next
+        // insertion.
+        assert!(s.thickness.lock().unwrap().iter().all(|m| super::source_mesh_alive(m)));
+        let orphan_mesh = std::sync::Arc::new(solidcraft_geom::Mesh::default());
+        let orphan_map = std::sync::Arc::new(crate::ThicknessMap {
+            body: "Orphan".to_string(),
+            source_mesh: std::sync::Arc::downgrade(&orphan_mesh),
+            mesh: orphan_mesh.clone(),
+            thickness: Vec::new(),
+            face: Vec::new(),
+            values: std::sync::Arc::new(Vec::new()),
+            method: crate::ThicknessMethod::Ray,
+            edge_margin: 0.0,
+            centers: Vec::new(),
+            near_edge: 0,
+            unsettled: 0,
+            skipped: None,
+            over_budget: 0,
+            spent: [0; 3],
+            stopped: false,
+            request: 0,
+        });
+        let kept = super::Kept { maps: s.thickness.clone(), count: s.thickness_kept_count.clone() };
+        super::keep_thickness(&kept, orphan_map);
+        drop(orphan_mesh);
+        // Trigger retention with a fresh margin change on the live body: orphan must be pruned,
+        // and repeated edge_margin changes must not accumulate maps per source mesh.
+        s.execute("inspect.thickness", &json!({"min": 2, "edge_margin": 0.5})).unwrap();
+        s.execute("inspect.thickness", &json!({"min": 2, "edge_margin": 1.0})).unwrap();
+        let kept_maps = s.thickness.lock().unwrap();
+        assert!(kept_maps.iter().all(|m| m.body != "Orphan"), "orphaned map must be pruned");
+        assert!(kept_maps.iter().all(|m| super::source_mesh_alive(m)), "all retained maps must be live");
+        let live_mesh = s.model.state().bodies[0].mesh();
+        let same_live = kept_maps
+            .iter()
+            .filter(|m| std::ptr::eq(m.source_mesh.as_ptr(), std::sync::Arc::as_ptr(&live_mesh)) && m.method == crate::ThicknessMethod::Ray)
+            .count();
+        assert_eq!(same_live, 1, "edge_margin changes must replace rather than accumulate maps");
+    }
+
+    #[test]
+    fn shrink_ball_radius_computes_exact_tangent_sphere() {
+        let p = super::Vec3::ZERO;
+        let n = super::Vec3::Z;
+        let q = super::Vec3::new(2.0, 0.0, 2.0);
+        let r = super::shrink_ball_radius(p, n, q, 5.0, 1e-9).unwrap();
+        assert!((r - 2.0).abs() < 1e-12, "r = {r}");
+        assert_eq!(super::shrink_ball_radius(p, n, q, 1.5, 1e-9), None);
+        assert_eq!(super::shrink_ball_radius(p, n, super::Vec3::new(2.0, 0.0, -1.0), 5.0, 1e-9), None);
+        assert_eq!(super::shrink_ball_radius(p, n, p, 5.0, 1e-9), None);
+    }
+
+    /// Ray mode with a positive `edge_margin` on a plain box still measures interior face points
+    /// (4 mm thickness) while excluding the rim points near sharp convex edges.
+    #[test]
+    fn ray_mode_with_edge_margin_measures_plain_box_interior() {
+        let mut s = Session::default();
+        s.execute("solid.box", &json!({"length": 40, "width": 20, "height": 4})).unwrap();
+        let out = s.execute("inspect.thickness", &json!({"min": 2, "method": "ray", "edge_margin": 0.5})).unwrap();
+        let body = &out["bodies"][0];
+        assert!(body["measured"].as_u64().unwrap() > 0, "interior points must be measured: {out}");
+        assert!(body["near_edge"].as_u64().unwrap() > 0, "rim points must be excluded: {out}");
+        let thinnest = out["thinnest"]["thickness"].as_f64().unwrap();
+        assert!((thinnest - 4.0).abs() < 1e-3, "box thickness must stay 4 mm: {out}");
     }
 
     /// A limit given as an expression follows the parameter it names; one that stops evaluating

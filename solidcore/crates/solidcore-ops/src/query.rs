@@ -267,24 +267,17 @@ impl<'a> Query<'a> {
         (best.map(|(d, f, q)| (d, f, record_vec3(q))), untested)
     }
 
-    /// Shrunk inscribed-ball radius `|q - p|^2 / (2 n.(q - p))` when `q` shrinks the ball tangent
-    /// at `p` with inward normal `n` ([`k::Query::shrink_ball_radius`]).
+    /// Parameter spans `[t_lo, t_hi]` along manifold edges whose adjacent faces meet convexly by
+    /// more than `min_angle_rad` radians ([`k::Query::sharp_convex_edges`]).
     #[must_use]
-    pub fn shrink_ball_radius(p: Vec3, n: Vec3, q: Vec3, r: f64, accept: f64) -> Option<f64> {
-        k::Query::shrink_ball_radius(vec3(p), vec3(n), vec3(q), r, accept)
-    }
-
-    /// Manifold edges whose adjacent faces meet convexly by more than `min_angle_rad` radians
-    /// ([`k::Query::sharp_convex_edges`]).
-    #[must_use]
-    pub fn sharp_convex_edges(&self, min_angle_rad: f64, accept: f64) -> Vec<usize> {
+    pub fn sharp_convex_edges(&self, min_angle_rad: f64, accept: f64) -> Vec<(usize, [f64; 2])> {
         self.inner.sharp_convex_edges(min_angle_rad, accept)
     }
 
-    /// Whether `p` lies within `margin` mm of any edge in `edges`
+    /// Whether `p` lies within `margin` mm of any edge span in `edges`
     /// ([`k::Query::point_near_edges`]).
     #[must_use]
-    pub fn point_near_edges(&self, edges: &[usize], p: Vec3, margin: f64) -> bool {
+    pub fn point_near_edges(&self, edges: &[(usize, [f64; 2])], p: Vec3, margin: f64) -> bool {
         self.inner.point_near_edges(edges, vec3(p), margin)
     }
 }

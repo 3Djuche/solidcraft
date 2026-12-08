@@ -1818,8 +1818,8 @@ pub struct ContinuitySeam {
 pub struct ThicknessMap {
     /// The body measured.
     pub body: String,
-    /// The body's original display mesh that keys this measurement in the cache.
-    pub source_mesh: Arc<solidcraft_geom::Mesh>,
+    /// Weak key to the body's original display mesh that keys this measurement in the cache.
+    pub source_mesh: std::sync::Weak<solidcraft_geom::Mesh>,
     /// The mesh whose positions are measured and drawn (equal to `source_mesh` in ray mode; may
     /// subdivide coarse planar triangles in rolling-ball mode so interior thick spots are sampled
     /// and rendered cleanly).

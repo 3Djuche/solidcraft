@@ -1401,7 +1401,7 @@ fn build_scene(
         let thickness = matches!(s.analysis, Some(crate::SurfaceAnalysis::Thickness { .. }))
             .then(|| s.thickness_map(body))
             .flatten()
-            .filter(|m| m.skipped.is_none() && Arc::ptr_eq(&m.source_mesh, &mesh));
+            .filter(|m| m.skipped.is_none() && std::ptr::eq(m.source_mesh.as_ptr(), Arc::as_ptr(&mesh)));
         let (drawn_mesh, values) = match thickness {
             Some(m) => (Arc::clone(&m.mesh), Some(m.values.clone())),
             None => (Arc::clone(&mesh), None),

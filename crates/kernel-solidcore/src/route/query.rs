@@ -170,30 +170,24 @@ impl<'a> Query<'a> {
         kernel().query_closest_in_ball_known(&self.form, center, radius, accept)
     }
 
-    /// Shrunk inscribed-ball radius `|q - p|^2 / (2 n.(q - p))` when `q` shrinks the ball tangent
-    /// at `p` with inward normal `n`.
+    /// Parameter spans `[t_lo, t_hi]` along manifold edges whose adjacent faces meet convexly by
+    /// more than `min_angle_rad` radians.
     #[must_use]
-    pub fn shrink_ball_radius(p: Vec3, n: Vec3, q: Vec3, r: f64, accept: f64) -> Option<f64> {
-        kernel().query_shrink_ball_radius(p, n, q, r, accept)
-    }
-
-    /// Manifold edges whose adjacent faces meet convexly by more than `min_angle_rad` radians.
-    #[must_use]
-    pub fn sharp_convex_edges(&self, min_angle_rad: f64, accept: f64) -> Vec<usize> {
+    pub fn sharp_convex_edges(&self, min_angle_rad: f64, accept: f64) -> Vec<(usize, [f64; 2])> {
         kernel().query_sharp_convex_edges(&self.form, min_angle_rad, accept)
     }
 
-    /// Whether `p` lies within `margin` mm of any edge in `edges`.
+    /// Whether `p` lies within `margin` mm of any edge span `(edge, [t_lo, t_hi])` in `edges`.
     #[must_use]
-    pub fn point_near_edges(&self, edges: &[usize], p: Vec3, margin: f64) -> bool {
+    pub fn point_near_edges(&self, edges: &[(usize, [f64; 2])], p: Vec3, margin: f64) -> bool {
         kernel().query_point_near_edges(&self.form, edges, p, margin)
     }
 
-    /// Conformingly subdivide coarse flat or straight-ruling triangles of `source` for analysis
-    /// sampling.
+    /// Conformingly subdivide coarse planar or straight-ruling triangles of `source` (decided from
+    /// this query's exact B-rep surfaces) for analysis sampling.
     #[must_use]
-    pub fn subdivide_flat_edges(source: &solidcore_tess::Mesh, max_edge: f64, max_verts: usize) -> Option<solidcore_tess::Mesh> {
-        kernel().subdivide_flat_edges(source, max_edge, max_verts)
+    pub fn subdivide_flat_edges(&self, source: &solidcore_tess::Mesh, max_edge: f64, max_verts: usize) -> Option<solidcore_tess::Mesh> {
+        kernel().subdivide_flat_edges(source, self.record, max_edge, max_verts)
     }
 }
 
