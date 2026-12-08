@@ -187,7 +187,7 @@ impl<'a> Query<'a> {
     /// Conformingly subdivide coarse planar or straight-ruling triangles of `source` (decided from
     /// this query's exact B-rep surfaces) for analysis sampling.
     #[must_use]
-    pub fn subdivide_flat_edges(&self, source: &solidcore_tess::Mesh, max_edge: f64, max_verts: usize) -> Option<solidcore_tess::Mesh> {
+    pub fn subdivide_flat_edges(&self, source: &solidcraft_kernel_api::Mesh, max_edge: f64, max_verts: usize) -> Option<solidcraft_kernel_api::Mesh> {
         kernel().subdivide_flat_edges(source, self.record, max_edge, max_verts)
     }
 }
