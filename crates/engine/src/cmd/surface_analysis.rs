@@ -1074,9 +1074,12 @@ const MAX_BALL_SUBDIV_VERTS: usize = 1_200;
 /// not lie strictly on the inward side of the tangent plane, coincides with `p` within `accept`,
 /// or does not strictly shrink `r`.
 fn shrink_ball_radius(p: Vec3, n: Vec3, q: Vec3, r: f64, accept: f64) -> Option<f64> {
-    let (dx, dy, dz) = (q.x - p.x, q.y - p.y, q.z - p.z);
+    let [px, py, pz] = [p.x, p.y, p.z];
+    let [nx, ny, nz] = [n.x, n.y, n.z];
+    let [qx, qy, qz] = [q.x, q.y, q.z];
+    let (dx, dy, dz) = (qx - px, qy - py, qz - pz);
     let d2 = dx * dx + dy * dy + dz * dz;
-    let proj = n.x * dx + n.y * dy + n.z * dz;
+    let proj = nx * dx + ny * dy + nz * dz;
     if !(d2.is_finite() && proj.is_finite() && d2 > accept * accept && proj > accept) {
         return None;
     }

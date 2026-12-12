@@ -8361,10 +8361,11 @@ fn paint_preview_sphere(painter: &egui::Painter, proj: &Proj, center: [f64; 3], 
     let c = Vec3::new(center[0], center[1], center[2]);
     let Some(sc) = proj.to_screen(c) else { return };
     let (right, up, back) = proj.cam.basis();
-    let Some(sr) = proj.to_screen(Vec3::new(c.x + right.x * radius, c.y + right.y * radius, c.z + right.z * radius)) else {
+    let Some(sr) = proj.to_screen(c + right * radius) else {
         return;
     };
-    let px = (sr.x - sc.x).abs();
+    let (sx, rx) = (sc.x, sr.x);
+    let px = (rx - sx).abs();
     if !px.is_finite() || px < 2.0 || px > 2000.0 {
         return;
     }
@@ -8374,14 +8375,11 @@ fn paint_preview_sphere(painter: &egui::Painter, proj: &Proj, center: [f64; 3], 
     let mut ring = Vec::with_capacity(25);
     let tilt_c = 0.35_f64;
     let tilt_s = (1.0 - tilt_c * tilt_c).sqrt();
+    let tilt = up * tilt_c + back * tilt_s;
     for k in 0..=24 {
         let ang = std::f64::consts::TAU * (k as f64) / 24.0;
         let (ca, sa) = (ang.cos(), ang.sin());
-        let p = Vec3::new(
-            c.x + radius * (ca * right.x + sa * (tilt_c * up.x + tilt_s * back.x)),
-            c.y + radius * (ca * right.y + sa * (tilt_c * up.y + tilt_s * back.y)),
-            c.z + radius * (ca * right.z + sa * (tilt_c * up.z + tilt_s * back.z)),
-        );
+        let p = c + (right * ca + tilt * sa) * radius;
         if let Some(sp) = proj.to_screen(p) {
             ring.push(sp);
         }
@@ -8435,7 +8433,9 @@ fn paint_thickness_balls(app: &SolveApp, painter: &egui::Painter, proj: &Proj, t
             if !d.is_finite() || d <= 0.0 {
                 continue;
             }
-            let (dx, dy, dz) = (p.x - point.x, p.y - point.y, p.z - point.z);
+            let [px, py, pz] = [p.x, p.y, p.z];
+            let [hx, hy, hz] = [point.x, point.y, point.z];
+            let (dx, dy, dz) = (px - hx, py - hy, pz - hz);
             let d2 = dx * dx + dy * dy + dz * dz;
             if nearest.is_none_or(|(best, _, _)| d2 < best) {
                 nearest = Some((d2, d, c));
