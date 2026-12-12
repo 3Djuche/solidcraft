@@ -11731,6 +11731,50 @@ fn what_is_not_a_plate_s_full_round_stays_refused() {
     }
 }
 
+/// #30470: an L of a 136.2 x 180.2 x 4 plate and a 4 x 180.2 x 40 tab along its x = 0 side,
+/// the plate's outer top and bottom edges, its two upright corner edges and the tab's outer
+/// bottom edge rounded at half the plate's thickness, builds. The tab's bottom round meets the
+/// plate's two bottom rounds at corners whose third edge stays sharp, which kept the plate's full
+/// round (#23551) from being read. Each convex 90 degree edge of length l takes
+/// (1 - pi/4) r^2 l, l 1101.4 in all; a corner of three rounds gives back (2 - 7 pi/12) r^3 (the
+/// box's 16 - 14 pi/3 over its 8 corners), a corner of two rounds and a sharp edge gives back
+/// what both rounds take there, r^3 times the integral of (1 - sqrt(1 - w^2))^2 over [0, 1],
+/// (5/3 - pi/2) r^3. The plate's top rounds end flat on the tab. So the volume is
+/// V0 - (1 - pi/4) 1101.4 r^2 + (4 (2 - 7 pi/12) + 2 (5/3 - pi/2)) r^3, while the upright
+/// edges are at least 2 r long: 126066.401 at r 2. Just under, r 1.99 builds as before.
+#[test]
+fn an_l_plate_s_outer_edges_at_half_its_thickness_beside_a_sharp_corner_are_a_full_round() {
+    use solidcore_ops::{boolean::boolean, BooleanOp};
+    solidcore_ops::session::set_thread_fixes(solidcraft_fixes::solidcraft_fix_names()).unwrap();
+    let picks = [
+        [-4.0, 90.1, 0.0],
+        [66.1, 0.0, 0.0],
+        [68.1, 0.0, 4.0],
+        [136.2, 90.1, 0.0],
+        [136.2, 90.1, 4.0],
+        [136.2, 0.0, 2.0],
+        [66.1, 180.2, 0.0],
+        [68.1, 180.2, 4.0],
+        [136.2, 180.2, 2.0],
+    ];
+    let v0 = 136.2 * 180.2 * 4.0 + 4.0 * 180.2 * 40.0;
+    let length = 2.0 * (140.2 + 136.2 + 4.0) + 3.0 * 180.2;
+    let corners = 4.0 * (2.0 - 7.0 * PI / 12.0) + 2.0 * (5.0 / 3.0 - PI / 2.0);
+    for r in [2.0, 1.99] {
+        let plate = make_box([0.0; 3], [136.2, 180.2, 4.0]).unwrap();
+        let tab = make_box([-4.0, 0.0, 0.0], [4.0, 180.2, 40.0]).unwrap();
+        let b = boolean(plate, tab, BooleanOp::Union).unwrap().unwrap();
+        let edges: Vec<usize> = picks.iter().map(|&p| edge_at(&b, p)).collect();
+        blend(&b, Blend::Round, &edges, &[r], &[], Corners::Filled)
+            .unwrap_or_else(|e| panic!("r {r}: {e:?}"));
+        let report = b.check(CheckLevel::All).unwrap();
+        assert!(report.is_valid(), "r {r}: {report}");
+        let want = v0 - (1.0 - PI / 4.0) * length * r * r + corners * r * r * r;
+        let got = volume(&b);
+        assert!(rel(got, want) < 1e-9, "r {r}: volume {got} vs {want}");
+    }
+}
+
 /// The half capsule's outline from pole to pole (the line x = 5 and its two quarter arcs) is
 /// one chain that ends at the spheres' poles, where it runs on into the arcs left sharp. A
 /// chamfer or a round of it failed ("Fillet Surface Computation Failure", status 1001): the
@@ -14517,6 +14561,77 @@ fn tight_corner_filleted_parts_shell_in_both_directions() {
     );
 }
 
+/// A 70 x 50 x 30 box with its four upright edges rounded curvature-continuous (G2, 11) and
+/// shelled inward 1, 2 and 3, open at the top, is the wall each time (solidcore#3589: at 2 the
+/// shell gave the inner offset block, 83057, with no error). The two sides of each round's
+/// section were extended one after the other for the offset, and the second side's bound grew
+/// from the first's, not from the round's own, so the offset's box was 1.4e10 wide and the
+/// region test's ray, fired from past it, found no edge to aim at and left the offset solid
+/// inside out.
+///
+/// The wall is closed form in the inward distance d below the rounds' least radius of
+/// curvature: the faces but the top, area A, swept inward d, less half of d² per unit of mean
+/// curvature on the rounds (each turns a quarter over the height 30: 30 pi in all), less the
+/// d by d overlap along the bottom face's rim (its perimeter P, square edges), plus the d³ pi
+/// that overlap counts twice where the rim follows the rounds (a quarter turn each):
+/// `W = d A - 30 pi d² - P d² + pi d³`.
+#[test]
+fn a_box_with_curvature_continuous_upright_edges_shells_to_its_wall() {
+    all_fixes();
+    let make = || {
+        let part = make_box([0.0; 3], [70.0, 50.0, 30.0]).unwrap();
+        let uprights: Vec<usize> = [
+            [70.0, 0.0, 15.0],
+            [70.0, 50.0, 15.0],
+            [0.0, 50.0, 15.0],
+            [0.0, 0.0, 15.0],
+        ]
+        .iter()
+        .map(|&p| edge_at(&part, p))
+        .collect();
+        blend(
+            &part,
+            Blend::Curvature,
+            &uprights,
+            &[11.0],
+            &[],
+            Corners::Filled,
+        )
+        .unwrap();
+        part
+    };
+    let part = make();
+    let (_, order) = part.to_record().unwrap();
+    let top = part
+        .face_at(&order, [35.0, 25.0, 30.0], 1e-6)
+        .unwrap()
+        .unwrap();
+    let open_area = part.area(1e-12).unwrap() - part.face_area(&order, top, 1e-12).unwrap();
+    let rim: f64 = (0..order.edges.len())
+        .filter(|&e| part.edge_middle(&order, e).unwrap()[2].abs() < 1e-9)
+        .map(|e| part.edge_length(&order, e, 1e-12).unwrap())
+        .sum();
+    for d in [1.0_f64, 2.0, 3.0] {
+        let part = make();
+        let (_, order) = part.to_record().unwrap();
+        let top = part
+            .face_at(&order, [35.0, 25.0, 30.0], 1e-6)
+            .unwrap()
+            .unwrap();
+        solidcore_ops::shell(&part, &order, &[top], -d)
+            .unwrap_or_else(|e| panic!("wall {d}: shell failed: {e}"));
+        part.check_solid().unwrap();
+        let report = part.check(CheckLevel::All).unwrap();
+        assert!(report.is_valid(), "wall {d}: {report}");
+        let wall = part.volume(1e-10).unwrap();
+        let expected = d * open_area - 30.0 * PI * d * d - rim * d * d + PI * d * d * d;
+        assert!(
+            rel(wall, expected) < 1e-7,
+            "wall {d}: volume {wall}, the closed form {expected}"
+        );
+    }
+}
+
 /// #17346 (`TestFillet01` at `R = 4` and `R = 5`) and convex rounded box (`R = 5`): verifies
 /// closed-form volumes to `1e-9` and G1 seam continuity across every edge bordering a
 /// `TightCorner` face using `continuity_report`.
@@ -14943,6 +15058,121 @@ fn small_tab_side_round_ends_on_its_earlier_round() {
     assert!(
         on_torus(&k, &brep, end),
         "the whole extended end face lies on the earlier round's torus"
+    );
+}
+
+/// A 5 mm wide tab sits inside a 29 mm radius bore. The tab's 10.2 mm end
+/// round consumes its top face and meets the bore along a curved tangent seam.
+/// The R1 round on the tab's side must meet that seam past the old corner.
+#[test]
+fn tab_side_round_reaches_the_curved_seam_of_an_earlier_round() {
+    use solidcore::topology::face::p2 as face;
+
+    // The continuation does not depend on the rail-trace switch.
+    solidcore_ops::session::set_thread_fixes(
+        solidcore::kernel::UpstreamFixes::NAMES
+            .iter()
+            .copied()
+            .filter(|&name| name != "fillet_trace_reaches_rails"),
+    )
+    .unwrap();
+    // SolidCraft construction from a thin extruded circle and a joined rectangle,
+    // saved immediately after rounding their concave end edge by 10.2 mm.
+    let body = Body::from_smb(
+        include_bytes!("data/tab_with_a_curved_bore_seam.smb").to_vec(),
+        false,
+    )
+    .unwrap();
+    let topology = || {
+        let record = body.to_record().unwrap().0;
+        [
+            record.vertices.len(),
+            record.edges.len(),
+            record.faces.len(),
+            record.shells.len(),
+        ]
+    };
+    assert_eq!(topology(), [12, 18, 8, 1]);
+    let before = volume(&body);
+    let bore: f64 = 29.0;
+    let half_width: f64 = 2.5;
+    let side = edge_at(
+        &body,
+        [
+            half_width,
+            5.0,
+            (bore * bore - half_width * half_width).sqrt(),
+        ],
+    );
+    // "Certify geometry" is off for new designs (the app's default).
+    let result = solidcore_ops::session::certifying(false, || {
+        blend_with(
+            &body,
+            Blend::Round,
+            &[side],
+            &[1.0],
+            &[],
+            Corners::Filled,
+            BlendOptions {
+                turn: Turn::MitreFirst,
+                ..BlendOptions::default()
+            },
+        )
+    })
+    .unwrap();
+    assert_eq!(result.dropped, [false]);
+    assert_eq!(body.solid_count().unwrap(), 1);
+    // Each end vertex is replaced by two rail vertices. Two rails and two
+    // ribs replace the original side edge and bound one new face.
+    assert_eq!(topology(), [14, 21, 9, 1]);
+    let check = body.check(CheckLevel::All).unwrap();
+    assert!(check.is_valid(), "{check}");
+    // The added area per full section is the integral of the bore arc less
+    // the R1 arc over x in [2.5, 3.625]. The first 10 mm of the tab have the
+    // full section, and the rib closes before 10 + 10.2 mm along the bore.
+    let area = 0.277_481_721_81;
+    let added = volume(&body) - before;
+    assert!((10.0 * area..=20.2 * area).contains(&added), "{added}");
+
+    let (_, brep) = kernel_copy(&body);
+    let round_faces: Vec<_> = brep
+        .face_list()
+        .iter()
+        .copied()
+        .filter(|&f| {
+            let surface = face::surface(&brep, f).unwrap().unwrap();
+            matches!(surface.kind(), SurfaceKind::Cone(cone)
+                if cone.is_cylinder() && cone.radius(0.0) == 1.0)
+        })
+        .collect();
+    let [round_face] = round_faces.as_slice() else {
+        panic!("expected one cylindrical R1 round along the side: {round_faces:?}");
+    };
+    // The R1 rail meets the bore where the round's axis, at 1 mm from the side
+    // and 28 mm from the bore's axis, projects onto the bore: past the old seam's
+    // end at x = 2.5.
+    let rim_contact = (half_width + 1.0) * bore / (bore - 1.0);
+    assert!(
+        brep.edge_list().iter().any(|&e| {
+            let neighbors = edge::faces(&brep, e, None).unwrap();
+            neighbors.contains(round_face)
+                && neighbors.iter().any(|&f| {
+                    matches!(
+                        face::surface(&brep, f).unwrap().unwrap().kind(),
+                        SurfaceKind::BSpline(_)
+                    )
+                })
+                && {
+                    let (a, z) = edge::start_end_vertices(&brep, e).unwrap();
+                    let tol = edge::tolerance(&brep, e).unwrap();
+                    [a, z].into_iter().flatten().any(|vertex| {
+                        let point = brep.vertex(vertex).unwrap().point;
+                        (point.x - rim_contact).abs() <= tol
+                            && ((point.x * point.x + point.z * point.z).sqrt() - bore).abs() <= tol
+                    })
+                }
+        }),
+        "the new round must end on the earlier spline round"
     );
 }
 
@@ -18077,6 +18307,366 @@ fn a_rail_past_the_end_of_its_side_edge_at_a_vertex_of_four_edges_is_refused_in_
     );
 }
 
+// ---- three blends at a vertex of four edges (#13829) ----------------------------------------
+
+/// A body with a vertex of four edges, three of them blended and one left sharp: the corner
+/// `FilletCornerKind::FourByThree`.
+struct FourEdgeApex {
+    body: Body,
+    /// The vertex.
+    apex: [f64; 3],
+    /// A point on each blended edge, in order round the vertex: the middle one is opposite the
+    /// sharp edge, the outer two are on either side of it.
+    picks: [[f64; 3]; 3],
+}
+
+/// The height of the pyramids here.
+const APEX_HEIGHT: f64 = 10.0;
+/// The square pyramid's base, in order round it: its four apex edges are convex.
+const SQUARE_BASE: [[f64; 2]; 4] = [[10.0, 10.0], [-10.0, 10.0], [-10.0, -10.0], [10.0, -10.0]];
+/// A dart about the apex's foot, in order round it: three convex apex edges and the fourth, at
+/// the notch `(-2, 0)`, concave.
+const DART_BASE: [[f64; 2]; 4] = [[-6.0, -14.0], [14.0, 0.0], [-6.0, 14.0], [-2.0, 0.0]];
+
+/// The pyramid over `base` (in z = 0) to `(0, 0, APEX_HEIGHT)`, its edges `blended` picked (the
+/// indices of their base corners, in order round the apex).
+fn four_edge_pyramid(base: &[[f64; 2]; 4], blended: [usize; 3]) -> FourEdgeApex {
+    let apex = [0.0, 0.0, APEX_HEIGHT];
+    let section: Vec<Curve> = (0..4)
+        .map(|i| {
+            let (a, b) = (base[i], base[(i + 1) % 4]);
+            Curve::Line {
+                start: [a[0], a[1], 0.0],
+                end: [b[0], b[1], 0.0],
+            }
+        })
+        .collect();
+    FourEdgeApex {
+        body: loft_to_point(&section, apex).unwrap(),
+        apex,
+        picks: blended.map(|i| [base[i][0] / 2.0, base[i][1] / 2.0, APEX_HEIGHT / 2.0]),
+    }
+}
+
+/// A 30 x 30 x 15 block less the square pyramid, opening in its face z = 0: the pyramid's
+/// mirror image in material, its four edges at the pocket's deepest point concave.
+fn four_edge_pocket() -> FourEdgeApex {
+    let pyramid = four_edge_pyramid(&SQUARE_BASE, [0, 1, 2]);
+    let block = make_box([-15.0, -15.0, 0.0], [30.0, 30.0, 15.0]).unwrap();
+    let body =
+        solidcore_ops::boolean::boolean(block, pyramid.body, solidcore_ops::BooleanOp::Subtract)
+            .unwrap()
+            .unwrap();
+    FourEdgeApex { body, ..pyramid }
+}
+
+/// A box on a box, each past the other: the lower one's top edge (x = 0) and the upper one's
+/// bottom edge (y = 0) cross at the origin, where the edges toward -x and -y are concave and
+/// those toward +x and +y convex, by turns. `sharp_concave`: the edge toward -y is left sharp,
+/// else the one toward +x.
+fn four_edge_overhang(sharp_concave: bool) -> FourEdgeApex {
+    let lower = make_box([-20.0, -10.0, -10.0], [20.0, 20.0, 10.0]).unwrap();
+    let upper = make_box([-10.0, -20.0, 0.0], [20.0, 20.0, 10.0]).unwrap();
+    let body = solidcore_ops::boolean::boolean(lower, upper, solidcore_ops::BooleanOp::Union)
+        .unwrap()
+        .unwrap();
+    let [px, py, nx, ny] = [
+        [5.0, 0.0, 0.0],
+        [0.0, 5.0, 0.0],
+        [-5.0, 0.0, 0.0],
+        [0.0, -5.0, 0.0],
+    ];
+    FourEdgeApex {
+        body,
+        apex: [0.0; 3],
+        picks: if sharp_concave {
+            [px, py, nx]
+        } else {
+            [py, nx, ny]
+        },
+    }
+}
+
+/// `at`'s three edges rounded at `radii`, after a check that the kernel's session takes their
+/// vertex as `FourByThree`.
+fn round_four_edge_apex(at: &FourEdgeApex, radii: [f64; 3]) -> Result<(), Error> {
+    use solidcore::blend::fillet_executive::session::FilletSession;
+    use solidcore::blend::fillet_geom::p1::FilletCornerType;
+    use solidcore::blend::fillet_solver::p1::FilletSurfaceGeneratorType;
+
+    all_fixes();
+    at.body.check_solid().unwrap();
+    let edges = at.picks.map(|p| edge_at(&at.body, p));
+    let (mut k, mut brep) = kernel_copy(&at.body);
+    let ids: Vec<EdgeId> = edges.iter().map(|&i| brep.edge_list()[i]).collect();
+    let vertex = brep.vertex_list()[vertex_at(&at.body, at.apex)];
+    let section = FilletSurfaceGeneratorType::Circular;
+    let mut s = FilletSession::new(&mut k, &mut brep).unwrap();
+    s.prepare_per_edge_constant_radius(&mut k, &ids, &radii, &[section], 1, 1.0)
+        .unwrap();
+    s.create_corners(&k, None).unwrap();
+    let kinds: Vec<FilletCornerType> = s
+        .fillet_corners()
+        .unwrap()
+        .into_iter()
+        .map(|id| s.corner(id).unwrap())
+        .filter(|c| c.vertex == Some(vertex))
+        .map(solidcore::blend::fillet_corner::p3::FilletCorner::corner_type)
+        .collect();
+    assert_eq!(kinds, [FilletCornerType::FourByThree]);
+    drop(s);
+
+    blend(&at.body, Blend::Round, &edges, &radii, &[], Corners::Filled).map(|_| ())
+}
+
+/// [`round_four_edge_apex`] with rounds that build: a closed solid that passes every check, with
+/// three rounds and one corner patch more than the sharp body's faces. The volume it gains.
+fn rounded_four_edge_apex(at: &FourEdgeApex, radii: [f64; 3]) -> f64 {
+    all_fixes();
+    let before = at.body.volume(1e-12).unwrap();
+    let faces = at.body.counts().unwrap()[0];
+    round_four_edge_apex(at, radii).unwrap_or_else(|e| panic!("{radii:?}: {e:?}"));
+    at.body.check_solid().unwrap();
+    let check = at.body.check(CheckLevel::All).unwrap();
+    assert!(check.is_valid(), "{radii:?}: {check:?}");
+    assert_eq!(at.body.counts().unwrap()[0], faces + 4, "{radii:?}");
+    at.body.volume(1e-12).unwrap() - before
+}
+
+/// The least and the most the rounds `radii` of the pyramid's edges `blended` can take off
+/// (a concave edge's round adds). The corner patch has no closed form, so this is a bracket.
+///
+/// A round of radius r on an edge whose faces' normals are `t` apart takes the section
+/// `r^2 (tan(t / 2) - t / 2)` square to the edge. Being a prism along the edge, it takes that
+/// over `sin b` from every level z, `b` the edge's slope, and the base cuts it at a level. Its
+/// rails run `r tan(t / 2)` from the edge in each face. Below the level `c` where two rails on
+/// one face first meet (on the sharp edge's faces: where the one rail meets that edge), the
+/// rounds are apart and the corner has not begun, so they take exactly `c` times the sum of
+/// those. Above it the body is the base scaled by `1 - c / h`: the corner takes at most that
+/// tip, `area (h - c)^3 / (3 h^2)`, and puts back at most its concave rounds run on to the apex.
+fn pyramid_rounds_take(base: &[[f64; 2]; 4], blended: [usize; 3], radii: [f64; 3]) -> [f64; 2] {
+    let h = APEX_HEIGHT;
+    let apex = Vec3::new(0.0, 0.0, h);
+    let corner = |i: usize| Vec3::new(base[i % 4][0], base[i % 4][1], 0.0);
+    let normal = |i: usize| {
+        let n = (corner(i + 1) - corner(i)).cross(apex - corner(i));
+        n * (1.0 / n.length())
+    };
+    let (mut level, mut filled) = (0.0, 0.0);
+    // how far from each base corner, along the base, the rail in the side before and after runs
+    let mut offsets = [[0.0; 2]; 4];
+    for (&i, &r) in blended.iter().zip(&radii) {
+        let edge = apex - corner(i);
+        let (before, after) = (normal(i + 3), normal(i));
+        let turn = before.cross(after);
+        let t = det::atan2(turn.length(), before.dot(after));
+        let takes = r * r * (det::tan(t / 2.0) - t / 2.0) * edge.length() / h;
+        if turn.dot(edge) > 0.0 {
+            level += takes;
+        } else {
+            level -= takes;
+            filled += takes;
+        }
+        offsets[i] = [i + 3, i + 1].map(|j| {
+            let side = corner(j) - corner(i);
+            let sine = side.cross(edge).length() / (side.length() * edge.length());
+            r * det::tan(t / 2.0) / sine
+        });
+    }
+    let c = (0..4)
+        .map(|i| {
+            let side = (corner(i + 1) - corner(i)).length();
+            h * (1.0 - (offsets[i][1] + offsets[(i + 1) % 4][0]) / side)
+        })
+        .fold(h, f64::min);
+    let area = (0..4)
+        .map(|i| corner(i).cross(corner(i + 1)).z / 2.0)
+        .sum::<f64>();
+    let tip = area * (h - c).powi(3) / (3.0 * h * h);
+    [level * c - filled * (h - c), level * c + tip]
+}
+
+/// Three rounds of the square pyramid's four convex apex edges build where the two either side
+/// of the sharp edge are equal, whatever the one opposite it.
+#[test]
+fn three_rounds_at_a_square_pyramid_s_apex_build_with_equal_outer_radii() {
+    for radii in [[1.0, 1.0, 1.0], [1.0, 2.0, 1.0]] {
+        let at = four_edge_pyramid(&SQUARE_BASE, [0, 1, 2]);
+        let took = -rounded_four_edge_apex(&at, radii);
+        let [least, most] = pyramid_rounds_take(&SQUARE_BASE, [0, 1, 2], radii);
+        assert!(
+            (least..=most).contains(&took),
+            "{radii:?}: {took} outside {least}..={most}"
+        );
+    }
+}
+
+/// Three equal rounds at the dart pyramid's apex build with the sharp edge the concave one, and
+/// with the sharp edge the convex one opposite it.
+#[test]
+fn three_equal_rounds_at_a_dart_pyramid_s_apex_build_beside_the_notch_or_opposite() {
+    for blended in [[0, 1, 2], [2, 3, 0]] {
+        let at = four_edge_pyramid(&DART_BASE, blended);
+        let took = -rounded_four_edge_apex(&at, [1.0; 3]);
+        let [least, most] = pyramid_rounds_take(&DART_BASE, blended, [1.0; 3]);
+        assert!(
+            (least..=most).contains(&took),
+            "{blended:?}: {took} outside {least}..={most}"
+        );
+    }
+}
+
+/// The pocket is the square pyramid with material and air changed over, so its three concave
+/// rounds add what the pyramid's three convex ones take off.
+#[test]
+fn three_equal_rounds_in_a_pyramid_pocket_add_what_the_pyramid_s_take() {
+    let pyramid = four_edge_pyramid(&SQUARE_BASE, [0, 1, 2]);
+    let took = -rounded_four_edge_apex(&pyramid, [1.0; 3]);
+    let pocket = four_edge_pocket();
+    let added = rounded_four_edge_apex(&pocket, [1.0; 3]);
+    // Each body's blend faces lie within its tolerance of the true ones. The three rounds turn
+    // 60 degrees over edges of 10 sqrt(3), and the patch replaces their ends: `10 sqrt(3) PI`.
+    let area = 10.0 * 3.0_f64.sqrt() * PI;
+    let off = area * (pyramid.body.tolerance().unwrap() + pocket.body.tolerance().unwrap());
+    assert!(
+        (added - took).abs() <= off,
+        "{added} against {took} +- {off}"
+    );
+}
+
+fn pyramid_outer_radii_1_and_2() -> (FourEdgeApex, [f64; 3]) {
+    let at = four_edge_pyramid(&SQUARE_BASE, [0, 1, 2]);
+    (at, [1.0, 1.0, 2.0])
+}
+
+fn pyramid_three_radii() -> (FourEdgeApex, [f64; 3]) {
+    let at = four_edge_pyramid(&SQUARE_BASE, [0, 1, 2]);
+    (at, [1.0, 1.5, 2.0])
+}
+
+fn dart_three_radii() -> (FourEdgeApex, [f64; 3]) {
+    let at = four_edge_pyramid(&DART_BASE, [0, 1, 2]);
+    (at, [1.0, 1.5, 2.0])
+}
+
+/// The notch's round an outer one: the sharp edge is the convex one next to it.
+fn dart_sharp_edge_next_to_the_notch() -> (FourEdgeApex, [f64; 3]) {
+    let at = four_edge_pyramid(&DART_BASE, [3, 0, 1]);
+    (at, [1.0; 3])
+}
+
+/// What each refused set of rounds of three of four edges says today: the kernel's own failure,
+/// no size named. The tests below hold what it should say; a fix of one takes its row out of
+/// here.
+#[test]
+fn three_rounds_at_a_vertex_of_four_edges_are_refused_without_a_reason_today() {
+    let geometry = "Fillet Corner Error: Corner Geometry Computation Failure";
+    let rollover = "Fillet Solver Error: Unable to Process Rollover";
+    for (name, (at, radii), words) in [
+        ("pyramid 1, 1, 2", pyramid_outer_radii_1_and_2(), geometry),
+        ("pyramid 1, 1.5, 2", pyramid_three_radii(), geometry),
+        ("dart 1, 1.5, 2", dart_three_radii(), rollover),
+        (
+            "dart beside the notch",
+            dart_sharp_edge_next_to_the_notch(),
+            geometry,
+        ),
+        (
+            "overhang, sharp convex",
+            (four_edge_overhang(false), [1.0; 3]),
+            geometry,
+        ),
+        (
+            "overhang, sharp concave",
+            (four_edge_overhang(true), [1.0; 3]),
+            geometry,
+        ),
+    ] {
+        match round_four_edge_apex(&at, radii) {
+            Err(Error::BlendFailed {
+                status: 1001,
+                phrase,
+                ..
+            }) => assert!(phrase.ends_with(words), "{name}: {phrase}"),
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
+
+/// #13829's rule where a size builds: the rounds build a valid solid, or their refusal names a
+/// size that was built.
+fn builds_or_names_a_size_that_builds((at, radii): &(FourEdgeApex, [f64; 3])) {
+    match round_four_edge_apex(at, *radii) {
+        Ok(()) => {
+            at.body.check_solid().unwrap();
+            let check = at.body.check(CheckLevel::All).unwrap();
+            assert!(check.is_valid(), "{check:?}");
+        }
+        Err(Error::TooLarge {
+            size, builds: true, ..
+        }) => {
+            let largest = radii.iter().copied().fold(0.0, f64::max);
+            assert!(size > 0.0 && size < largest, "{size} of {radii:?}");
+        }
+        Err(e) => panic!("the refusal names no size that builds: {e:?}"),
+    }
+}
+
+#[test]
+fn a_pyramid_apex_s_outer_radii_1_and_2_build_or_name_the_size() {
+    builds_or_names_a_size_that_builds(&pyramid_outer_radii_1_and_2());
+}
+
+#[test]
+fn a_pyramid_apex_s_three_radii_build_or_name_the_size() {
+    builds_or_names_a_size_that_builds(&pyramid_three_radii());
+}
+
+#[test]
+fn a_dart_apex_s_three_radii_build_or_name_the_size() {
+    builds_or_names_a_size_that_builds(&dart_three_radii());
+}
+
+#[test]
+fn a_dart_apex_s_rounds_with_the_edge_next_to_the_notch_sharp_build_or_name_the_size() {
+    builds_or_names_a_size_that_builds(&dart_sharp_edge_next_to_the_notch());
+}
+
+/// At the overhang one outer rounded edge runs on in line with the sharp edge, so its rail on
+/// the face they share is parallel to the sharp edge and never meets it, at any radius: the
+/// refusal says that no size builds the corner, and where, and asks for no other size.
+fn says_that_no_size_builds(sharp_concave: bool) {
+    let at = four_edge_overhang(sharp_concave);
+    let refused = round_four_edge_apex(&at, [1.0; 3]).unwrap_err();
+    assert_eq!(
+        refused.remedy(),
+        Some(solidcore_ops::error::Remedy::Unsupported),
+        "{refused:?}"
+    );
+    match refused {
+        Error::CornerUnsupported {
+            why: Some(why),
+            at: Some(corner),
+        } => {
+            assert!(why.contains("no size"), "{why}");
+            assert_eq!(corner, at.apex);
+        }
+        e => panic!("the refusal does not say that no size builds: {e:?}"),
+    }
+}
+
+#[test]
+fn an_overhang_s_rounds_with_a_convex_edge_sharp_say_that_no_size_builds() {
+    says_that_no_size_builds(false);
+}
+
+#[test]
+fn an_overhang_s_rounds_with_a_concave_edge_sharp_say_that_no_size_builds() {
+    says_that_no_size_builds(true);
+}
+
+// ---- other rounds and chamfers --------------------------------------------------------------
+
 /// A disc of radius 25 and height 10, its top rim chamfered 1 and, with `both`, its bottom rim
 /// too, split along its diameter in the plane y = 0: the half with y >= 0. The disc's cylinder
 /// and the rim chamfers' cones start their turn at +X, so the split edge at x = 25 lies on
@@ -18719,6 +19309,133 @@ fn two_distance_fillet_of_a_cylinder_rim_revolves_the_conic() {
     assert!(body.check(CheckLevel::All).unwrap().is_valid());
     edge_at(&body, [0.0, radius - a, height]);
     edge_at(&body, [0.0, radius, height - b]);
+}
+
+/// #15243: the base rim of a cone takes a two-distance fillet, as a cylinder's rim does, for a
+/// narrowing cone (an acute wedge of 71.6°) and a widening one (108.4°). Before the change the
+/// exact path refused every cone ("the selected edge does not admit an exact conic blend").
+///
+/// The expected volume comes from the section alone. A cone is straight in the meridian, so the
+/// removed region lies in a wedge of angle `w` between the base and the cone's side. With equal
+/// setbacks `d` the blend is the circular fillet of radius `d tan(w/2)` (the command's volumes
+/// agree to 1e-12); with setbacks `a` and `b` it is that arc's image under the affine map that
+/// stretches the two sides by `a` and `b`. The region is integrated by Green's theorem over a
+/// finely sampled arc, and Pappus turns its first moment about the axis into the removed volume.
+#[test]
+fn two_distance_fillet_of_a_cone_rim_revolves_the_conic() {
+    all_fixes();
+    let (radius, height, a, b) = (10.0, 15.0, 2.0, 1.0);
+    for top in [5.0, 15.0] {
+        let body = make_cone([0.0; 3], radius, top, height).unwrap();
+        let edge = edge_at(&body, [0.0, radius, 0.0]);
+        fillet_two_distances(&body, &[edge], [a, b], false).unwrap();
+        let side = (top - radius, height);
+        let length = side.0.hypot(side.1);
+        let (u1, u2) = ((-1.0, 0.0), (side.0 / length, side.1 / length));
+        let wedge = (u1.0 * u2.0 + u1.1 * u2.1).acos();
+        // The unit-setback arc: tangent to both sides at distance 1, centre inside the wedge.
+        let r = (wedge / 2.0).tan();
+        let centre = (radius + u1.0, r);
+        let start = (radius + u1.0 - centre.0, -centre.1);
+        let end = (radius + u2.0 - centre.0, u2.1 - centre.1);
+        let (t0, mut t1) = (start.1.atan2(start.0), end.1.atan2(end.0));
+        while t1 < t0 {
+            t1 += 2.0 * PI;
+        }
+        if t1 - t0 > PI {
+            t1 -= 2.0 * PI;
+        }
+        let det_basis = u1.0 * u2.1 - u1.1 * u2.0;
+        // The first distance runs along the cone's side and the second along the base (the
+        // order of the edge's faces); the new edges' positions below confirm it.
+        let (on_base, on_side) = (b, a);
+        let mut boundary = vec![(radius, 0.0), (radius - on_base, 0.0)];
+        let samples = 20_000;
+        for i in 0..=samples {
+            let t = t0 + (t1 - t0) * f64::from(i) / f64::from(samples);
+            let (x, z) = (centre.0 + r * t.cos() - radius, centre.1 + r * t.sin());
+            // In the basis of the sides, then stretched by the two setbacks.
+            let s1 = (x * u2.1 - z * u2.0) / det_basis;
+            let s2 = (u1.0 * z - u1.1 * x) / det_basis;
+            boundary.push((
+                radius + on_base * s1 * u1.0 + on_side * s2 * u2.0,
+                on_base * s1 * u1.1 + on_side * s2 * u2.1,
+            ));
+        }
+        let mut moment = 0.0;
+        for (i, p) in boundary.iter().enumerate() {
+            let q = boundary[(i + 1) % boundary.len()];
+            // ∮ x²/2 dz over the boundary is the first moment ∫ x dA about the axis.
+            moment += (p.0 * p.0 + p.0 * q.0 + q.0 * q.0) / 6.0 * (q.1 - p.1);
+        }
+        let cone = PI * height / 3.0 * (radius * radius + radius * top + top * top);
+        let volume = cone - 2.0 * PI * moment.abs();
+        let got = body.volume(1e-10).unwrap();
+        eprintln!("cone rim, top {top}: volume {got:.9} mm³, expected {volume:.9}");
+        assert!((got - volume).abs() < 1e-4, "top {top}: {got} vs {volume}");
+        assert!(body.check(CheckLevel::All).unwrap().is_valid());
+        edge_at(&body, [0.0, radius - on_base, 0.0]);
+        edge_at(&body, [0.0, radius + on_side * u2.0, on_side * u2.1]);
+    }
+}
+
+/// #15243 review: a two-distance (conic) fillet's face carries no stored blend definition yet,
+/// on a cylinder's rim (as on `main`) and on a cone's (new here): the kernel's exact rounds
+/// (`ExactRound`) hold a circular section or a chamfer's chord, and none holds a conic's weight.
+/// This records that omission for its follow-up, #30689, so the face is known to be a bare
+/// exact surface rather than an accident: each rim's fillet adds exactly one face that is none
+/// of the supports' kinds, and that face has no definition. The blend definition ledger lists
+/// the kind (`exact-round`) with #30689, as the blend rule asks of a face without one. A conic
+/// class of `ExactRound` would make this test fail, and then it changes to assert the definition
+/// and the ledger entry goes.
+#[test]
+fn two_distance_fillet_faces_are_exact_without_a_stored_definition_yet() {
+    all_fixes();
+    let rims: [(&str, Body, f64); 3] = [
+        (
+            "cylinder rim",
+            make_cylinder([0.0; 3], 11.0, 17.0).unwrap(),
+            11.0,
+        ),
+        (
+            "narrowing cone rim",
+            make_cone([0.0; 3], 10.0, 5.0, 15.0).unwrap(),
+            10.0,
+        ),
+        (
+            "widening cone rim",
+            make_cone([0.0; 3], 10.0, 15.0, 15.0).unwrap(),
+            10.0,
+        ),
+    ];
+    for (name, body, radius) in rims {
+        let edge = edge_at(&body, [0.0, radius, 0.0]);
+        fillet_two_distances(&body, &[edge], [2.0, 1.0], false)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        let (_, made) = kernel_copy(&body);
+        let blends: Vec<(&'static str, bool)> = made
+            .face_list()
+            .iter()
+            .map(|&f| made.face(f).unwrap().surface.as_ref().unwrap())
+            .filter(|s| !matches!(s.kind(), SurfaceKind::Plane(_) | SurfaceKind::Cone(_)))
+            .map(|s| (surface_kind_name(s), s.procedural_blend().is_some()))
+            .collect();
+        eprintln!("{name}: blend faces {blends:?}");
+        assert_eq!(blends.len(), 1, "{name}: one fillet face, {blends:?}");
+        assert!(
+            blends.iter().all(|(_, defined)| !defined),
+            "{name}: the conic face has no stored definition yet, {blends:?}"
+        );
+    }
+    let ledger = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../solidcore/tests/data/blend_definition_ledger/exact-round.md"
+    );
+    let entry = std::fs::read_to_string(ledger).unwrap();
+    assert!(
+        entry.contains("#30689") && entry.contains("conic"),
+        "the ledger names the omission and its follow-up: {entry}"
+    );
 }
 
 /// Direct sequential filleting of `[vertical edge, convex mitre seam]` at radius `R <= r` on a
@@ -21629,6 +22346,102 @@ fn rounding_all_outer_edges_of_hollow_block_far_from_origin_keeps_cavity() {
     }
 }
 
+/// #30526: four upright edges of a 13 x 13.5 shaft (z in -33..-4) fused between two x-axis
+/// cylinders (R 7.5 about z = 0 and R 7 about z = -36, both 15 long) end on narrow flat strips
+/// (0.406 and 0.425 wide) beside overhanging cylinders. For chamfer distances past those strips,
+/// each chamfer ends where it meets the flat strip or the cylinder underside, whichever comes
+/// first; it must not run through the overhanging cylinders.
+#[test]
+fn chamfer_upright_edges_ending_on_narrow_strip_beside_cross_cylinders() {
+    use solidcore_ops::boolean::{boolean, BooleanOp};
+
+    let rod = |z: f64, r: f64, l: f64| -> Body {
+        let b = make_cylinder([0.0, 0.0, -l / 2.0], r, l).unwrap();
+        b.transform(&[
+            [0.0, 0.0, -1.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, z, 1.0],
+        ])
+        .unwrap();
+        b
+    };
+
+    let expected_removed = |d: f64| -> f64 {
+        let n = 200_000usize;
+        let h = |y: f64| {
+            (-4.0_f64).min(-(56.25 - y * y).sqrt()) - (-33.0_f64).max(-36.0 + (49.0 - y * y).sqrt())
+        };
+        let dy = d / n as f64;
+        4.0 * (0..n)
+            .map(|i| {
+                let y = 6.75 - d + (i as f64 + 0.5) * dy;
+                (d - (6.75 - y)) * h(y) * dy
+            })
+            .sum::<f64>()
+    };
+
+    for all_on in [false, true] {
+        if all_on {
+            all_fixes();
+        } else {
+            solidcore_ops::session::set_thread_fixes(std::iter::empty::<&str>()).unwrap();
+        }
+        let shaft = make_box([-6.5, -6.75, -33.0], [13.0, 13.5, 29.0]).unwrap();
+        let part = boolean(rod(0.0, 7.5, 15.0), shaft, BooleanOp::Union)
+            .unwrap()
+            .unwrap();
+        let part = boolean(part, rod(-36.0, 7.0, 15.0), BooleanOp::Union)
+            .unwrap()
+            .unwrap();
+        let before = volume(&part);
+        let order = part.own_order();
+        let samples = part
+            .edge_samples(&order, &[0.0, 0.25, 0.5, 0.75, 1.0])
+            .unwrap();
+        let upright: Vec<usize> = (0..order.edges.len())
+            .filter(|&e| {
+                let s = &samples[e];
+                !s.is_empty()
+                    && s.iter()
+                        .all(|p| (p[0] - s[0][0]).abs() < 1e-9 && (p[1] - s[0][1]).abs() < 1e-9)
+            })
+            .collect();
+        assert_eq!(upright.len(), 4);
+
+        for d in [0.4, 0.45, 0.5, 0.7, 1.0, 1.1, 1.2] {
+            let body = part.copy().unwrap();
+            let order = body.own_order();
+            blend_ordered(
+                &body,
+                &order,
+                Blend::Chamfer,
+                &upright,
+                &[d],
+                &[],
+                Corners::Filled,
+                BlendOptions::default(),
+            )
+            .unwrap_or_else(|e| panic!("all_on={all_on} d={d}: unexpected error {e:?}"));
+            assert!(
+                body.check(CheckLevel::All).unwrap().is_valid(),
+                "all_on={all_on} d={d}: invalid body"
+            );
+            assert_eq!(
+                body.counts().unwrap()[0],
+                18,
+                "all_on={all_on} d={d}: expected 18 faces"
+            );
+            let removed = before - volume(&body);
+            let want = expected_removed(d);
+            assert!(
+                (removed - want).abs() < 1e-4,
+                "all_on={all_on} d={d}: removed {removed:.6} vs closed-form {want:.6}"
+            );
+        }
+    }
+}
+
 /// #30528: chamfering a closed rim where a sphere cut crosses from a flat top face (90 deg
 /// wedge) onto cylindrical rounds (~31.8 deg narrowest wedge) must keep the requested setback
 /// across the whole rim instead of shrinking the flat-top arcs to the narrowest round wedge's
@@ -21768,360 +22581,252 @@ fn chamfer_rim_crossing_flat_face_and_rounds_keeps_full_width() {
     }
 }
 
-// ---- three blends at a vertex of four edges (#13829) ----------------------------------------
+/// #30530: a mirror-symmetric plate + triangular web rounded on every straight edge at 0.9
+/// must produce mirror-symmetric corner patches and slanted rounds regardless of an 8e-15 mm
+/// closing gap in the web's sketch profile (both with all opt-in fixes on and with none).
+#[test]
+fn mirror_symmetric_web_corner_patches_stay_symmetric() {
+    use solidcore_ops::blend::{blend_ordered, BlendOptions};
+    use solidcore_ops::boolean::{boolean, BooleanOp};
+    use solidcore_ops::datum::edge_line;
+    use solidcore_ops::sweep::{extrude, Curve, DraftCorner};
 
-/// A body with a vertex of four edges, three of them blended and one left sharp: the corner
-/// `FilletCornerKind::FourByThree`.
-struct FourEdgeApex {
-    body: Body,
-    /// The vertex.
-    apex: [f64; 3],
-    /// A point on each blended edge, in order round the vertex: the middle one is opposite the
-    /// sharp edge, the outer two are on either side of it.
-    picks: [[f64; 3]; 3],
-}
-
-/// The height of the pyramids here.
-const APEX_HEIGHT: f64 = 10.0;
-/// The square pyramid's base, in order round it: its four apex edges are convex.
-const SQUARE_BASE: [[f64; 2]; 4] = [[10.0, 10.0], [-10.0, 10.0], [-10.0, -10.0], [10.0, -10.0]];
-/// A dart about the apex's foot, in order round it: three convex apex edges and the fourth, at
-/// the notch `(-2, 0)`, concave.
-const DART_BASE: [[f64; 2]; 4] = [[-6.0, -14.0], [14.0, 0.0], [-6.0, 14.0], [-2.0, 0.0]];
-
-/// The pyramid over `base` (in z = 0) to `(0, 0, APEX_HEIGHT)`, its edges `blended` picked (the
-/// indices of their base corners, in order round the apex).
-fn four_edge_pyramid(base: &[[f64; 2]; 4], blended: [usize; 3]) -> FourEdgeApex {
-    let apex = [0.0, 0.0, APEX_HEIGHT];
-    let section: Vec<Curve> = (0..4)
-        .map(|i| {
-            let (a, b) = (base[i], base[(i + 1) % 4]);
-            Curve::Line {
-                start: [a[0], a[1], 0.0],
-                end: [b[0], b[1], 0.0],
-            }
-        })
-        .collect();
-    FourEdgeApex {
-        body: loft_to_point(&section, apex).unwrap(),
-        apex,
-        picks: blended.map(|i| [base[i][0] / 2.0, base[i][1] / 2.0, APEX_HEIGHT / 2.0]),
-    }
-}
-
-/// A 30 x 30 x 15 block less the square pyramid, opening in its face z = 0: the pyramid's
-/// mirror image in material, its four edges at the pocket's deepest point concave.
-fn four_edge_pocket() -> FourEdgeApex {
-    let pyramid = four_edge_pyramid(&SQUARE_BASE, [0, 1, 2]);
-    let block = make_box([-15.0, -15.0, 0.0], [30.0, 30.0, 15.0]).unwrap();
-    let body =
-        solidcore_ops::boolean::boolean(block, pyramid.body, solidcore_ops::BooleanOp::Subtract)
-            .unwrap()
+    let line = |start: [f64; 3], end: [f64; 3]| Curve::Line { start, end };
+    let mut volumes = Vec::new();
+    for all_on in [true, false] {
+        if all_on {
+            solidcore_ops::session::set_thread_fixes(
+                solidcore::kernel::UpstreamFixes::NAMES.iter().copied(),
+            )
             .unwrap();
-    FourEdgeApex { body, ..pyramid }
-}
-
-/// A box on a box, each past the other: the lower one's top edge (x = 0) and the upper one's
-/// bottom edge (y = 0) cross at the origin, where the edges toward -x and -y are concave and
-/// those toward +x and +y convex, by turns. `sharp_concave`: the edge toward -y is left sharp,
-/// else the one toward +x.
-fn four_edge_overhang(sharp_concave: bool) -> FourEdgeApex {
-    let lower = make_box([-20.0, -10.0, -10.0], [20.0, 20.0, 10.0]).unwrap();
-    let upper = make_box([-10.0, -20.0, 0.0], [20.0, 20.0, 10.0]).unwrap();
-    let body = solidcore_ops::boolean::boolean(lower, upper, solidcore_ops::BooleanOp::Union)
-        .unwrap()
-        .unwrap();
-    let [px, py, nx, ny] = [
-        [5.0, 0.0, 0.0],
-        [0.0, 5.0, 0.0],
-        [-5.0, 0.0, 0.0],
-        [0.0, -5.0, 0.0],
-    ];
-    FourEdgeApex {
-        body,
-        apex: [0.0; 3],
-        picks: if sharp_concave {
-            [px, py, nx]
         } else {
-            [py, nx, ny]
-        },
+            solidcore_ops::session::set_thread_fixes(std::iter::empty::<&str>()).unwrap();
+        }
+        for nudged in [false, true] {
+            let plate = make_box([-44.0, -15.0, 0.0], [88.0, 30.0, 6.0]).unwrap();
+            let (a, b, c) = ([-4.0, -12.0, 6.0], [-4.0, 12.0, 6.0], [-4.0, 12.0, 54.0]);
+            let end = if nudged {
+                [-4.0, -12.000000000000004, 5.999999999999993]
+            } else {
+                a
+            };
+            let profile = [line(c, end), line(a, b), line(b, c)];
+            let web = extrude(
+                &profile,
+                [1.0, 0.0, 0.0],
+                8.0,
+                0.0,
+                DraftCorner::default(),
+                true,
+            )
+            .unwrap();
+            let body = boolean(plate, web, BooleanOp::Union).unwrap().unwrap();
+            let (record, order) = body.to_record().unwrap();
+            let lines: Vec<usize> = (0..record.edges.len())
+                .filter(|&i| edge_line(&record, i).is_ok())
+                .collect();
+            blend_ordered(
+                &body,
+                &order,
+                Blend::Round,
+                &lines,
+                &[0.9],
+                &[],
+                Corners::Filled,
+                BlendOptions::default(),
+            )
+            .unwrap();
+            let check = body.check(CheckLevel::All).unwrap();
+            assert!(
+                check.is_valid(),
+                "all_on={all_on} nudged={nudged}: {}",
+                check.text
+            );
+            let vol = body.volume(1e-9).unwrap();
+            volumes.push((all_on, nudged, vol));
+            let (record, order) = body.to_record().unwrap();
+            let mut patches = Vec::new();
+            let mut rounds = Vec::new();
+            for i in 0..record.faces.len() {
+                let f = body.face_centroid(&order, i, 1e-9).unwrap();
+                let [x, y, z] = f.centroid;
+                if x.abs() > 3.0 && x.abs() < 6.0 && y < 0.0 && z > 5.9 && z < 30.0 {
+                    if z < 10.0 {
+                        patches.push((f.centroid, f.area));
+                    } else {
+                        rounds.push((f.centroid, f.area));
+                    }
+                }
+            }
+            assert_eq!(patches.len(), 2, "expected 2 corner patches");
+            assert_eq!(rounds.len(), 2, "expected 2 slanted rounds");
+            assert!(
+                (patches[0].1 - patches[1].1).abs() < 1e-4,
+                "all_on={all_on} nudged={nudged}: asymmetric corner patches {patches:?}"
+            );
+            assert!(
+                (patches[0].0[0] + patches[1].0[0]).abs() < 1e-4
+                    && (patches[0].0[1] - patches[1].0[1]).abs() < 1e-4
+                    && (patches[0].0[2] - patches[1].0[2]).abs() < 1e-4,
+                "all_on={all_on} nudged={nudged}: asymmetric patch centroids {patches:?}"
+            );
+            assert!(
+                (rounds[0].1 - rounds[1].1).abs() < 1e-4,
+                "all_on={all_on} nudged={nudged}: asymmetric slanted rounds {rounds:?}"
+            );
+            assert!(
+                (rounds[0].0[0] + rounds[1].0[0]).abs() < 1e-4
+                    && (rounds[0].0[1] - rounds[1].0[1]).abs() < 1e-4
+                    && (rounds[0].0[2] - rounds[1].0[2]).abs() < 1e-4,
+                "all_on={all_on} nudged={nudged}: asymmetric round centroids {rounds:?}"
+            );
+        }
+    }
+    let v0 = volumes[0].2;
+    for &(all_on, nudged, v) in &volumes {
+        assert!(
+            (v - v0).abs() < 1e-4,
+            "volume mismatch all_on={all_on} nudged={nudged}: {v} vs {v0}"
+        );
     }
 }
 
-/// `at`'s three edges rounded at `radii`, after a check that the kernel's session takes their
-/// vertex as `FourByThree`.
-fn round_four_edge_apex(at: &FourEdgeApex, radii: [f64; 3]) -> Result<(), Error> {
-    use solidcore::blend::fillet_executive::session::FilletSession;
-    use solidcore::blend::fillet_geom::p1::FilletCornerType;
-    use solidcore::blend::fillet_solver::p1::FilletSurfaceGeneratorType;
-
-    all_fixes();
-    at.body.check_solid().unwrap();
-    let edges = at.picks.map(|p| edge_at(&at.body, p));
-    let (mut k, mut brep) = kernel_copy(&at.body);
-    let ids: Vec<EdgeId> = edges.iter().map(|&i| brep.edge_list()[i]).collect();
-    let vertex = brep.vertex_list()[vertex_at(&at.body, at.apex)];
-    let section = FilletSurfaceGeneratorType::Circular;
-    let mut s = FilletSession::new(&mut k, &mut brep).unwrap();
-    s.prepare_per_edge_constant_radius(&mut k, &ids, &radii, &[section], 1, 1.0)
-        .unwrap();
-    s.create_corners(&k, None).unwrap();
-    let kinds: Vec<FilletCornerType> = s
-        .fillet_corners()
-        .unwrap()
-        .into_iter()
-        .map(|id| s.corner(id).unwrap())
-        .filter(|c| c.vertex == Some(vertex))
-        .map(solidcore::blend::fillet_corner::p3::FilletCorner::corner_type)
-        .collect();
-    assert_eq!(kinds, [FilletCornerType::FourByThree]);
-    drop(s);
-
-    blend(&at.body, Blend::Round, &edges, &radii, &[], Corners::Filled).map(|_| ())
-}
-
-/// [`round_four_edge_apex`] with rounds that build: a closed solid that passes every check, with
-/// three rounds and one corner patch more than the sharp body's faces. The volume it gains.
-fn rounded_four_edge_apex(at: &FourEdgeApex, radii: [f64; 3]) -> f64 {
-    all_fixes();
-    let before = at.body.volume(1e-12).unwrap();
-    let faces = at.body.counts().unwrap()[0];
-    round_four_edge_apex(at, radii).unwrap_or_else(|e| panic!("{radii:?}: {e:?}"));
-    at.body.check_solid().unwrap();
-    let check = at.body.check(CheckLevel::All).unwrap();
-    assert!(check.is_valid(), "{radii:?}: {check:?}");
-    assert_eq!(at.body.counts().unwrap()[0], faces + 4, "{radii:?}");
-    at.body.volume(1e-12).unwrap() - before
-}
-
-/// The least and the most the rounds `radii` of the pyramid's edges `blended` can take off
-/// (a concave edge's round adds). The corner patch has no closed form, so this is a bracket.
+/// Exact volume of `box(lx, ly, lz) - sphere(corner, r)` rounded along an edge of length
+/// `edge_len` meeting `corner` with the same radius `r`.
 ///
-/// A round of radius r on an edge whose faces' normals are `t` apart takes the section
-/// `r^2 (tan(t / 2) - t / 2)` square to the edge. Being a prism along the edge, it takes that
-/// over `sin b` from every level z, `b` the edge's slope, and the base cuts it at a level. Its
-/// rails run `r tan(t / 2)` from the edge in each face. Below the level `c` where two rails on
-/// one face first meet (on the sharp edge's faces: where the one rail meets that edge), the
-/// rounds are apart and the corner has not begun, so they take exactly `c` times the sum of
-/// those. Above it the body is the base scaled by `1 - c / h`: the corner takes at most that
-/// tip, `area (h - c)^3 / (3 h^2)`, and puts back at most its concave rounds run on to the apex.
-fn pyramid_rounds_take(base: &[[f64; 2]; 4], blended: [usize; 3], radii: [f64; 3]) -> [f64; 2] {
-    let h = APEX_HEIGHT;
-    let apex = Vec3::new(0.0, 0.0, h);
-    let corner = |i: usize| Vec3::new(base[i % 4][0], base[i % 4][1], 0.0);
-    let normal = |i: usize| {
-        let n = (corner(i + 1) - corner(i)).cross(apex - corner(i));
-        n * (1.0 / n.length())
+/// Outside the fillet spandrel, the remaining part of the octant sphere lies over
+/// `{ (y, z) >= 0 : y^2 + z^2 <= r^2, (y - r)^2 + (z - r)^2 <= r^2 }`. In polar coordinates
+/// `(rho, theta)` with `s(theta) = cos(theta) + sin(theta)`, the inner radius is
+/// `rho_min(theta) = r * (s - sqrt(s^2 - 1))`, and integrating `sqrt(r^2 - rho^2) * rho`
+/// from `rho_min` to `r` yields `(r^3 / 3) * (1 - (rho_min / r)^2)^(3/2)`.
+fn box_minus_corner_sphere_equal_round_volume(
+    lx: f64,
+    ly: f64,
+    lz: f64,
+    edge_len: f64,
+    r: f64,
+) -> f64 {
+    let steps = 64usize;
+    let h = std::f64::consts::FRAC_PI_2 / (steps as f64);
+    let integrand = |theta: f64| {
+        let s = det::cos(theta) + det::sin(theta);
+        let rho_over_r = s - (s * s - 1.0).max(0.0).sqrt();
+        let u = (1.0 - rho_over_r * rho_over_r).max(0.0);
+        u * u.sqrt()
     };
-    let (mut level, mut filled) = (0.0, 0.0);
-    // how far from each base corner, along the base, the rail in the side before and after runs
-    let mut offsets = [[0.0; 2]; 4];
-    for (&i, &r) in blended.iter().zip(&radii) {
-        let edge = apex - corner(i);
-        let (before, after) = (normal(i + 3), normal(i));
-        let turn = before.cross(after);
-        let t = det::atan2(turn.length(), before.dot(after));
-        let takes = r * r * (det::tan(t / 2.0) - t / 2.0) * edge.length() / h;
-        if turn.dot(edge) > 0.0 {
-            level += takes;
+    let mut sum = integrand(0.0) + integrand(std::f64::consts::FRAC_PI_2);
+    for i in 1..steps {
+        let weight = if i % 2 == 0 { 2.0 } else { 4.0 };
+        sum += weight * integrand((i as f64) * h);
+    }
+    let sphere_outside_fillet = (r * r * r / 3.0) * (h / 3.0) * sum;
+    let full_fillet = edge_len * (1.0 - std::f64::consts::FRAC_PI_4) * r * r;
+    lx * ly * lz - full_fillet - sphere_outside_fillet
+}
+
+#[test]
+fn issue_31120_equal_radius_fillet_on_corner_sphere_cut() {
+    use solidcore_ops::boolean::{boolean, BooleanOp};
+    use solidcore_ops::session;
+    use solidcore_ops::{make_sphere, pick};
+
+    struct ResetFixes;
+    impl Drop for ResetFixes {
+        fn drop(&mut self) {
+            let _ = session::set_thread_fixes([]);
+        }
+    }
+    let _reset = ResetFixes;
+
+    let r_sphere = 2.5_f64;
+    for all_on in [true, false] {
+        if all_on {
+            all_fixes();
         } else {
-            level -= takes;
-            filled += takes;
+            session::set_thread_fixes([]).unwrap();
         }
-        offsets[i] = [i + 3, i + 1].map(|j| {
-            let side = corner(j) - corner(i);
-            let sine = side.cross(edge).length() / (side.length() * edge.length());
-            r * det::tan(t / 2.0) / sine
-        });
-    }
-    let c = (0..4)
-        .map(|i| {
-            let side = (corner(i + 1) - corner(i)).length();
-            h * (1.0 - (offsets[i][1] + offsets[(i + 1) % 4][0]) / side)
-        })
-        .fold(h, f64::min);
-    let area = (0..4)
-        .map(|i| corner(i).cross(corner(i + 1)).z / 2.0)
-        .sum::<f64>();
-    let tip = area * (h - c).powi(3) / (3.0 * h * h);
-    [level * c - filled * (h - c), level * c + tip]
-}
 
-/// Three rounds of the square pyramid's four convex apex edges build where the two either side
-/// of the sharp edge are equal, whatever the one opposite it.
-#[test]
-fn three_rounds_at_a_square_pyramid_s_apex_build_with_equal_outer_radii() {
-    for radii in [[1.0, 1.0, 1.0], [1.0, 2.0, 1.0]] {
-        let at = four_edge_pyramid(&SQUARE_BASE, [0, 1, 2]);
-        let took = -rounded_four_edge_apex(&at, radii);
-        let [least, most] = pyramid_rounds_take(&SQUARE_BASE, [0, 1, 2], radii);
-        assert!(
-            (least..=most).contains(&took),
-            "{radii:?}: {took} outside {least}..={most}"
-        );
-    }
-}
+        let cases = [
+            // North-pole meeting along the X-edge and Y-edge (#31120 repro).
+            (
+                "north-pole X-edge",
+                [0.0, 0.0, 0.0],
+                [50.0, 50.0, 22.5],
+                [50.0, 0.0, 0.0],
+                [25.0, 0.0, 0.0],
+                50.0,
+                &[2.4_f64, 2.5, 2.6][..],
+            ),
+            (
+                "north-pole Y-edge",
+                [0.0, 0.0, 0.0],
+                [50.0, 50.0, 22.5],
+                [50.0, 0.0, 0.0],
+                [50.0, 26.25, 0.0],
+                50.0,
+                &[2.4_f64, 2.5, 2.6][..],
+            ),
+            // Equator meeting along the Z-edge.
+            (
+                "equator Z-edge",
+                [0.0, 0.0, 0.0],
+                [50.0, 50.0, 22.5],
+                [50.0, 0.0, 0.0],
+                [50.0, 0.0, 12.5],
+                22.5,
+                &[2.5_f64][..],
+            ),
+            // South-pole meeting along the X-edge.
+            (
+                "south-pole X-edge",
+                [0.0, 0.0, -22.5],
+                [50.0, 50.0, 22.5],
+                [50.0, 0.0, 0.0],
+                [25.0, 0.0, 0.0],
+                50.0,
+                &[2.5_f64][..],
+            ),
+        ];
 
-/// Three equal rounds at the dart pyramid's apex build with the sharp edge the concave one, and
-/// with the sharp edge the convex one opposite it.
-#[test]
-fn three_equal_rounds_at_a_dart_pyramid_s_apex_build_beside_the_notch_or_opposite() {
-    for blended in [[0, 1, 2], [2, 3, 0]] {
-        let at = four_edge_pyramid(&DART_BASE, blended);
-        let took = -rounded_four_edge_apex(&at, [1.0; 3]);
-        let [least, most] = pyramid_rounds_take(&DART_BASE, blended, [1.0; 3]);
-        assert!(
-            (least..=most).contains(&took),
-            "{blended:?}: {took} outside {least}..={most}"
-        );
-    }
-}
-
-/// The pocket is the square pyramid with material and air changed over, so its three concave
-/// rounds add what the pyramid's three convex ones take off.
-#[test]
-fn three_equal_rounds_in_a_pyramid_pocket_add_what_the_pyramid_s_take() {
-    let pyramid = four_edge_pyramid(&SQUARE_BASE, [0, 1, 2]);
-    let took = -rounded_four_edge_apex(&pyramid, [1.0; 3]);
-    let pocket = four_edge_pocket();
-    let added = rounded_four_edge_apex(&pocket, [1.0; 3]);
-    // Each body's blend faces lie within its tolerance of the true ones. The three rounds turn
-    // 60 degrees over edges of 10 sqrt(3), and the patch replaces their ends: `10 sqrt(3) PI`.
-    let area = 10.0 * 3.0_f64.sqrt() * PI;
-    let off = area * (pyramid.body.tolerance().unwrap() + pocket.body.tolerance().unwrap());
-    assert!(
-        (added - took).abs() <= off,
-        "{added} against {took} +- {off}"
-    );
-}
-
-fn pyramid_outer_radii_1_and_2() -> (FourEdgeApex, [f64; 3]) {
-    let at = four_edge_pyramid(&SQUARE_BASE, [0, 1, 2]);
-    (at, [1.0, 1.0, 2.0])
-}
-
-fn pyramid_three_radii() -> (FourEdgeApex, [f64; 3]) {
-    let at = four_edge_pyramid(&SQUARE_BASE, [0, 1, 2]);
-    (at, [1.0, 1.5, 2.0])
-}
-
-fn dart_three_radii() -> (FourEdgeApex, [f64; 3]) {
-    let at = four_edge_pyramid(&DART_BASE, [0, 1, 2]);
-    (at, [1.0, 1.5, 2.0])
-}
-
-/// The notch's round an outer one: the sharp edge is the convex one next to it.
-fn dart_sharp_edge_next_to_the_notch() -> (FourEdgeApex, [f64; 3]) {
-    let at = four_edge_pyramid(&DART_BASE, [3, 0, 1]);
-    (at, [1.0; 3])
-}
-
-/// What each refused set of rounds of three of four edges says today: the kernel's own failure,
-/// no size named. The tests below hold what it should say; a fix of one takes its row out of
-/// here.
-#[test]
-fn three_rounds_at_a_vertex_of_four_edges_are_refused_without_a_reason_today() {
-    let geometry = "Fillet Corner Error: Corner Geometry Computation Failure";
-    let rollover = "Fillet Solver Error: Unable to Process Rollover";
-    for (name, (at, radii), words) in [
-        ("pyramid 1, 1, 2", pyramid_outer_radii_1_and_2(), geometry),
-        ("pyramid 1, 1.5, 2", pyramid_three_radii(), geometry),
-        ("dart 1, 1.5, 2", dart_three_radii(), rollover),
-        (
-            "dart beside the notch",
-            dart_sharp_edge_next_to_the_notch(),
-            geometry,
-        ),
-        (
-            "overhang, sharp convex",
-            (four_edge_overhang(false), [1.0; 3]),
-            geometry,
-        ),
-        (
-            "overhang, sharp concave",
-            (four_edge_overhang(true), [1.0; 3]),
-            geometry,
-        ),
-    ] {
-        match round_four_edge_apex(&at, radii) {
-            Err(Error::BlendFailed {
-                status: 1001,
-                phrase,
-                ..
-            }) => assert!(phrase.ends_with(words), "{name}: {phrase}"),
-            other => panic!("{name}: {other:?}"),
+        for (label, origin, extents, center, pick_pt, edge_len, radii) in cases {
+            let mut prev_vol: Option<f64> = None;
+            for &r in radii {
+                let bx = make_box(origin, extents).unwrap();
+                let sp = make_sphere(center, r_sphere).unwrap();
+                let body = boolean(bx, sp, BooleanOp::Subtract)
+                    .unwrap()
+                    .expect("corner sphere cut");
+                let edges = pick::edges(&body, &[pick_pt], 1e-3)
+                    .unwrap()
+                    .expect("edge pick");
+                assert_eq!(edges.len(), 1, "{label} r={r} all_on={all_on}");
+                blend(&body, Blend::Round, &edges, &[r], &[], Corners::Filled).unwrap_or_else(
+                    |e| panic!("{label} r={r} all_on={all_on}: round refused: {e:?}"),
+                );
+                let check = body.check(CheckLevel::All).unwrap();
+                assert!(
+                    check.is_valid(),
+                    "{label} r={r} all_on={all_on}: invalid rounded body: {}",
+                    check.text
+                );
+                let vol = body.volume(1e-9).unwrap();
+                if let Some(prev) = prev_vol {
+                    assert!(
+                        vol < prev,
+                        "{label} r={r} all_on={all_on}: volume should decrease with radius ({vol} vs {prev})"
+                    );
+                }
+                prev_vol = Some(vol);
+                if (r - r_sphere).abs() < 1e-12 {
+                    let expected = box_minus_corner_sphere_equal_round_volume(
+                        extents[0], extents[1], extents[2], edge_len, r,
+                    );
+                    assert!(
+                        (vol - expected).abs() < 1e-2,
+                        "{label} r={r} all_on={all_on}: volume {vol:.6} != expected {expected:.6}"
+                    );
+                }
+            }
         }
     }
-}
-
-/// #13829's rule where a size builds: the rounds build a valid solid, or their refusal names a
-/// size that was built.
-fn builds_or_names_a_size_that_builds((at, radii): &(FourEdgeApex, [f64; 3])) {
-    match round_four_edge_apex(at, *radii) {
-        Ok(()) => {
-            at.body.check_solid().unwrap();
-            let check = at.body.check(CheckLevel::All).unwrap();
-            assert!(check.is_valid(), "{check:?}");
-        }
-        Err(Error::TooLarge {
-            size, builds: true, ..
-        }) => {
-            let largest = radii.iter().copied().fold(0.0, f64::max);
-            assert!(size > 0.0 && size < largest, "{size} of {radii:?}");
-        }
-        Err(e) => panic!("the refusal names no size that builds: {e:?}"),
-    }
-}
-
-#[test]
-fn a_pyramid_apex_s_outer_radii_1_and_2_build_or_name_the_size() {
-    builds_or_names_a_size_that_builds(&pyramid_outer_radii_1_and_2());
-}
-
-#[test]
-fn a_pyramid_apex_s_three_radii_build_or_name_the_size() {
-    builds_or_names_a_size_that_builds(&pyramid_three_radii());
-}
-
-#[test]
-fn a_dart_apex_s_three_radii_build_or_name_the_size() {
-    builds_or_names_a_size_that_builds(&dart_three_radii());
-}
-
-#[test]
-fn a_dart_apex_s_rounds_with_the_edge_next_to_the_notch_sharp_build_or_name_the_size() {
-    builds_or_names_a_size_that_builds(&dart_sharp_edge_next_to_the_notch());
-}
-
-/// At the overhang one outer rounded edge runs on in line with the sharp edge, so its rail on
-/// the face they share is parallel to the sharp edge and never meets it, at any radius: the
-/// refusal says that no size builds the corner, and where, and asks for no other size.
-fn says_that_no_size_builds(sharp_concave: bool) {
-    let at = four_edge_overhang(sharp_concave);
-    let refused = round_four_edge_apex(&at, [1.0; 3]).unwrap_err();
-    assert_eq!(
-        refused.remedy(),
-        Some(solidcore_ops::error::Remedy::Unsupported),
-        "{refused:?}"
-    );
-    match refused {
-        Error::CornerUnsupported {
-            why: Some(why),
-            at: Some(corner),
-        } => {
-            assert!(why.contains("no size"), "{why}");
-            assert_eq!(corner, at.apex);
-        }
-        e => panic!("the refusal does not say that no size builds: {e:?}"),
-    }
-}
-
-#[test]
-fn an_overhang_s_rounds_with_a_convex_edge_sharp_say_that_no_size_builds() {
-    says_that_no_size_builds(false);
-}
-
-#[test]
-fn an_overhang_s_rounds_with_a_concave_edge_sharp_say_that_no_size_builds() {
-    says_that_no_size_builds(true);
 }
