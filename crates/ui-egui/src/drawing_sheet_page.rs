@@ -736,6 +736,11 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) -> bool {
     if let Some(marks) = &page.marks {
         marks.paint(&painter, &at, visible, colours, ppp as f32, &page.pictures);
     }
+    // A view being tumbled (Free iso, #30653) draws as the drag leaves it, in place of its saved lines.
+    if owns_tools {
+        let tumble_painter = painter.with_clip_rect(sheet_rect.intersect(painter.clip_rect()));
+        crate::drawing_workspace::free_iso::paint(app, &tumble_painter, at, &drawing, &view.objects, paper, t.accent);
+    }
     crate::scenario::publish_rect("sheet:paper", sheet_rect);
     if app.drawing_workspace.page_view != 0 {
         crate::scenario::publish_rect(&format!("sheet:paper:{}", app.drawing_workspace.page_view), sheet_rect);

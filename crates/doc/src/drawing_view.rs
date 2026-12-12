@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use cad_values::Plane;
 use serde::{Deserialize, Deserializer, Serialize};
-use solidcraft_feature_drawing::view_orientation::{match_named_view, rotated_looking};
+use solidcraft_feature_drawing::view_orientation::{match_named_view, orbited_basis, rotated_looking};
 use solidcraft_geom::drawing_view::{Invalid, NamedView, Scale, basis_looking};
 use solidcraft_geom::paper::line::LineGroup;
 use solidcraft_render::VisualStyle;
@@ -97,6 +97,21 @@ impl ViewDirection {
         let (sin, cos) = turn_sin_cos(angle);
         let (direction, up) = rotated_looking(view, sin, cos);
         ViewDirection::Looking(Looking { direction, up, origin: [0.0, 0.0, 0.0] })
+    }
+
+    /// This direction orbited by a drag on the view, the way the model orbits (#30653): `turn`
+    /// radians about the model's up (+z; positive when the pointer goes right), then `tilt` radians
+    /// about the view's own right (positive when the pointer goes down). Always a
+    /// [`ViewDirection::Looking`] through the same origin, so views projected from it follow it.
+    /// `None` when this direction has no basis.
+    pub fn orbited(&self, turn: f64, tilt: f64) -> Option<Self> {
+        let basis = self.basis().ok()?;
+        let (direction, up) = orbited_basis(basis.x, basis.y, cad_values::Vec3::Z, turn, tilt)?;
+        let origin = match *self {
+            ViewDirection::Named(_) => [0.0, 0.0, 0.0],
+            ViewDirection::Looking(Looking { origin, .. }) => origin,
+        };
+        Some(ViewDirection::Looking(Looking { direction, up, origin }))
     }
 
     /// Which [`NamedView`] this direction looks along and how far anticlockwise on paper it is

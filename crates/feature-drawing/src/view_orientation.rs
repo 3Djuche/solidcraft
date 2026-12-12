@@ -1,7 +1,7 @@
 //! Base-view orientation maths: turning a [`NamedView`] in the paper plane and reading back
 //! which named view and in-plane turn a view basis represents.
 
-use cad_geom::view_orientation::{in_plane_degrees, paper_sight, same_sight, turned_looking};
+use cad_geom::view_orientation::{in_plane_degrees, orbited_looking, paper_sight, same_sight, turned_looking};
 use cad_values::Vec3;
 use solidcraft_geom::drawing_view::NamedView;
 
@@ -24,6 +24,13 @@ pub fn match_named_view(x: Vec3, y: Vec3) -> Option<(NamedView, f64)> {
         }
     }
     None
+}
+
+/// Direction and `up` of the view with paper basis `(x, y)` orbited by a drag, as
+/// [`orbited_looking`] turns it: `turn` radians about `world_up`, then `tilt` about the view's right.
+pub fn orbited_basis(x: Vec3, y: Vec3, world_up: Vec3, turn: f64, tilt: f64) -> Option<([f64; 3], [f64; 3])> {
+    let (direction, up) = orbited_looking(paper_sight(x, y), y, world_up, turn, tilt)?;
+    Some((vec3_array(direction), vec3_array(up)))
 }
 
 fn vec3_array(v: Vec3) -> [f64; 3] {

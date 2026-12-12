@@ -59,17 +59,29 @@ pub(super) fn format_angle_deg(degrees: f64) -> String {
 pub(super) struct OrientationPick {
     pub valid: bool,
     pub apply: bool,
+    /// The Free iso chip was clicked (#30653).
+    pub free_iso: bool,
 }
 
 /// Orientation chips (all six principal views and all four isometric corners) and in-plane
 /// rotation controls (`0°`, `90°`, `180°`, `270°` quick buttons plus a custom angle in degrees),
-/// shared between the Base View placement panel and the Edit View panel.
-pub(super) fn orientation_picker(ui: &mut egui::Ui, prefix: &str, selected: &mut Option<NamedView>, angle: &mut String) -> OrientationPick {
+/// shared between the Base View placement panel and the Edit View panel. With `free_iso`, a Free iso
+/// chip follows the isometric corners (#30653), selected while the view is being tumbled; the angle
+/// controls hide then, since a drag sets the direction and its up together.
+pub(super) fn orientation_picker(
+    ui: &mut egui::Ui,
+    prefix: &str,
+    selected: &mut Option<NamedView>,
+    angle: &mut String,
+    free_iso: Option<bool>,
+) -> OrientationPick {
     let mut apply = false;
+    let mut free_clicked = false;
+    let tumbling = free_iso == Some(true);
     let mut chip_group = |ui: &mut egui::Ui, items: &[(NamedView, &str, &str)]| {
         ui.horizontal_wrapped(|ui| {
             for &(view, slug, label) in items {
-                let style = if *selected == Some(view) { ui_kit::Button::SmallSelected } else { ui_kit::Button::Small };
+                let style = if !tumbling && *selected == Some(view) { ui_kit::Button::SmallSelected } else { ui_kit::Button::Small };
                 let response = ui_kit::button(ui, tr_by_id(label), style);
                 crate::scenario::publish_target(&format!("{prefix}:orientation:{slug}"), response.rect);
                 if response.clicked() {
@@ -81,9 +93,22 @@ pub(super) fn orientation_picker(ui: &mut egui::Ui, prefix: &str, selected: &mut
     };
     chip_group(ui, &PRINCIPAL_ORIENTATIONS);
     chip_group(ui, &ISOMETRIC_ORIENTATIONS);
+    if let Some(active) = free_iso {
+        let style = if active { ui_kit::Button::SmallSelected } else { ui_kit::Button::Small };
+        let response = ui_kit::button(ui, tr!("ui.drawing_panel.free_iso"), style);
+        crate::scenario::publish_target(&format!("{prefix}:orientation:free_iso"), response.rect);
+        free_clicked = response.clicked() && !active;
+    }
+    if tumbling && !apply {
+        ui_kit::text(ui, tr!("ui.drawing_panel.free_iso_hint"), ui_kit::Text::Note("drawing_free_iso_hint"));
+        return OrientationPick { valid: true, apply: false, free_iso: false };
+    }
+    if free_clicked {
+        return OrientationPick { valid: true, apply: false, free_iso: true };
+    }
     if selected.is_none() {
         ui_kit::text(ui, tr!("ui.drawing_panel.custom_orientation"), ui_kit::Text::Note("base_view_custom_orientation"));
-        return OrientationPick { valid: true, apply: false };
+        return OrientationPick { valid: true, apply: false, free_iso: false };
     }
     let parsed = parse_angle_deg(angle);
     ui.horizontal_wrapped(|ui| {
@@ -107,7 +132,7 @@ pub(super) fn orientation_picker(ui: &mut egui::Ui, prefix: &str, selected: &mut
     if enter && valid {
         apply = true;
     }
-    OrientationPick { valid, apply: apply && valid }
+    OrientationPick { valid, apply: apply && valid, free_iso: false }
 }
 
 /// Writes a base view's direction through `drawing.view.edit`. One undo step.
@@ -142,8 +167,18 @@ pub(super) struct Placement {
     parent: Option<u64>,
     /// The occurrence path a base view draws (`None`: the whole design).
     source: Option<Vec<u64>>,
+    preview: Preview,
+}
+
+/// A view's lines worked out off the window's thread for a preview: the latest request wins, and
+/// what it was asked from changing (the request or the session's revision) drops the old answer.
+#[derive(Default)]
+pub(super) struct Preview {
     key: Option<(u64, Value)>,
-    preview: Option<Marks>,
+    marks: Option<Marks>,
+    /// Keep showing the last answer until a newer one comes, as a drag that changes the request
+    /// every frame needs; otherwise a changed request shows nothing until its own answer.
+    follow: bool,
     #[cfg(not(target_arch = "wasm32"))]
     worker: Option<std::sync::mpsc::Receiver<Option<Marks>>>,
 }
@@ -158,10 +193,7 @@ impl Placement {
             style: 0,
             parent: None,
             source: None,
-            key: None,
-            preview: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            worker: None,
+            preview: Preview::default(),
         })
     }
 
@@ -248,7 +280,7 @@ impl Placement {
             ui_kit::text(ui, tr!("ui.drawing_panel.face_pick"), ui_kit::Text::Note("base_view_face_pick"));
         }
         let mut selected = Some(self.orientation);
-        let pick = orientation_picker(ui, "drawing:placement", &mut selected, &mut self.angle);
+        let pick = orientation_picker(ui, "drawing:placement", &mut selected, &mut self.angle, None);
         if let Some(chosen) = selected {
             self.orientation = chosen;
         }
@@ -280,8 +312,23 @@ impl Placement {
         }
         if pick.apply { parse_angle_deg(&self.angle).map(|degrees| (self.parent, self.orientation, degrees)) } else { None }
     }
+}
 
-    fn update_preview(&mut self, app: &SolveApp, ctx: &egui::Context, mut params: Value) {
+#[cfg(not(target_arch = "wasm32"))]
+impl Preview {
+    /// A preview that keeps its last answer on screen while a newer one is worked out.
+    pub(super) fn following() -> Self {
+        Self { follow: true, ..Self::default() }
+    }
+
+    /// The marks of `params` (a `drawing.view.snapshot` request) drawn at the paper's origin, once
+    /// a worker has them; none meanwhile.
+    pub(super) fn marks(&self) -> Option<&Marks> {
+        self.marks.as_ref()
+    }
+
+    /// Asks for `params`, unless the last request was the same, and takes up an answer that came.
+    pub(super) fn update(&mut self, app: &SolveApp, ctx: &egui::Context, mut params: Value) {
         params["position_mm"] = json!([0.0, 0.0]);
         params["scene"] = json!(true);
         params["chord_mm"] = json!(0.1);
@@ -291,11 +338,11 @@ impl Placement {
         {
             if let Some(receiver) = &self.worker {
                 match receiver.try_recv() {
-                    Ok(preview) if !changed => self.preview = preview,
+                    Ok(preview) if !changed || self.follow => self.marks = preview,
                     Err(std::sync::mpsc::TryRecvError::Empty) => {
                         ctx.request_repaint_after(std::time::Duration::from_millis(16));
-                        if changed {
-                            self.preview = None;
+                        if changed && !self.follow {
+                            self.marks = None;
                         }
                         return;
                     }
@@ -309,7 +356,7 @@ impl Placement {
                 let (tx, rx) = std::sync::mpsc::channel();
                 let repaint = ctx.clone();
                 if std::thread::Builder::new()
-                    .name("drawing placement preview".into())
+                    .name("drawing view preview".into())
                     .spawn(move || {
                         let preview = snapshot_marks(session, &request);
                         let _ = tx.send(preview);
@@ -319,7 +366,9 @@ impl Placement {
                 {
                     self.worker = Some(rx);
                 }
-                self.preview = None;
+                if !self.follow {
+                    self.marks = None;
+                }
             }
         }
         #[cfg(target_arch = "wasm32")]
@@ -328,7 +377,6 @@ impl Placement {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn snapshot_marks(mut session: solidcraft_engine::Session, request: &Value) -> Option<Marks> {
     // The transient snapshot reads the model. Only the scratch session leaves the drawing.
     session.open_drawing = None;
@@ -352,13 +400,13 @@ pub(crate) fn on_sheet(
         return false;
     }
     if let Some((at, beside, request)) = cursor.and_then(|cursor| placement.target(drawing, cursor)) {
-        placement.update_preview(app, painter.ctx(), request.clone());
+        placement.preview.update(app, painter.ctx(), request.clone());
         let t = Tokens::get();
         let point = screen.screen(at);
         if let Some(parent) = placement.parent.and_then(|id| drawing.view_centre(id).ok()) {
             painter.line_segment([screen.screen(parent), point], Stroke::new(1.0, t.accent.gamma_multiply(0.45)));
         }
-        if let Some(preview) = &placement.preview {
+        if let Some(preview) = placement.preview.marks() {
             screen.paint_preview(painter, preview, at, t.accent);
         }
         let radius = t.space_6;

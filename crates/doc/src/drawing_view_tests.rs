@@ -61,6 +61,31 @@ fn view_settings_refuse_what_they_cant_draw() {
 }
 
 #[test]
+fn an_orbited_view_saves_as_a_looking_direction_and_reads_back_the_same() {
+    // A free isometric view (#30653): a drag from Iso front-right leaves the named corners and
+    // saves the direction itself, which a saved drawing reads back as it was.
+    let start = ViewDirection::Named(NamedView::IsoFrontRight);
+    let tumbled = start.orbited(0.3, -0.2).unwrap();
+    let ViewDirection::Looking(looking) = tumbled else { panic!("an orbited view is a looking direction") };
+    assert_eq!(tumbled.named_and_angle(), None, "a free direction is no named corner");
+    let saved = serde_json::to_value(tumbled).unwrap();
+    assert_eq!(serde_json::from_value::<ViewDirection>(saved).unwrap(), tumbled);
+    let plane = tumbled.basis().unwrap();
+    assert!(plane.x.dot(plane.y).abs() < 1e-12);
+    assert!((Vec3::from(looking.up) - plane.y).len() < 1e-12, "up is the top of the paper");
+
+    // No drag is the same line of sight and the same up; the origin is kept.
+    let still = start.orbited(0.0, 0.0).unwrap();
+    assert_eq!(still.named_and_angle(), Some((NamedView::IsoFrontRight, 0.0)));
+    let shifted = ViewDirection::Looking(Looking { direction: [0.0, 1.0, 0.0], up: [0.0, 0.0, 1.0], origin: [10.0, 0.0, 0.0] });
+    let ViewDirection::Looking(moved) = shifted.orbited(0.5, 0.5).unwrap() else { panic!() };
+    assert_eq!(moved.origin, [10.0, 0.0, 0.0]);
+
+    // What isn't a turn leaves nothing to save.
+    assert_eq!(start.orbited(f64::NAN, 0.0), None);
+}
+
+#[test]
 fn rotated_named_views_preserve_line_of_sight_and_round_trip() {
     for named in NamedView::ALL {
         assert_eq!(ViewDirection::rotated(named, 0.0), ViewDirection::Named(named));

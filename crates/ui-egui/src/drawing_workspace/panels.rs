@@ -454,13 +454,23 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
     let styles = VisualStyle::ALL;
     let labels = visual_style_labels();
     let mut index = styles.iter().position(|candidate| *candidate == edit.style).unwrap_or_default();
+    // Free iso (#30653): a base view tumbled by dragging it, until Lock writes where it was left.
+    let tumbling = base_direction.is_some() && super::free_iso::direction(app, view).is_some();
+    let mut free_start = false;
+    let mut lock = false;
     let (cancel, apply, ok) = super::inset(ui, |ui| {
         let mut valid = true;
         if base_direction.is_some() {
             ui_kit::section_heading(ui, tr!("ui.drawing_panel.orientation"));
-            let pick = super::placement::orientation_picker(ui, "drawing:edit", &mut edit.orientation, &mut edit.angle);
+            let pick = super::placement::orientation_picker(ui, "drawing:edit", &mut edit.orientation, &mut edit.angle, Some(tumbling));
             valid &= pick.valid;
             orient_apply = pick.apply;
+            free_start = pick.free_iso;
+            if tumbling {
+                let response = ui_kit::button(ui, tr!("ui.lock"), Button::Normal);
+                crate::scenario::publish_target("drawing:edit:free_iso:lock", response.rect);
+                lock = response.clicked();
+            }
         }
         ui_kit::section_heading(ui, tr!("ui.drawing_panel.display"));
         let row = ui_kit::choice_row(ui, tr!("ui.drawing_panel.visual_style"), "drawing:edit:style", &mut index, &labels);
@@ -546,6 +556,28 @@ pub(super) fn view_editor(app: &mut SolveApp, ui: &mut egui::Ui, selected: Optio
     });
     if cancel {
         return true;
+    }
+    if free_start {
+        super::free_iso::start(app, view);
+    }
+    // Lock, and Apply or OK while tumbling, write the tumbled direction: one undo step.
+    if tumbling && (lock || apply || ok) {
+        let locked = super::free_iso::direction(app, view);
+        if super::free_iso::lock(app)
+            && let Some(next) = locked
+        {
+            current_direction = Some(next);
+            edit.read.4 = Some(next);
+            let named = next.named_and_angle();
+            if let Some((_, degrees)) = named {
+                edit.angle = super::placement::format_angle_deg(degrees);
+            }
+            edit.orientation = named.map(|(view, _)| view);
+        }
+    }
+    if orient_apply {
+        // A named corner chosen while tumbling replaces the tumble.
+        super::free_iso::cancel(app);
     }
     if orient_apply
         && let Some(named) = edit.orientation

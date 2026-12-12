@@ -18,6 +18,7 @@ pub(crate) mod dimension;
 pub(crate) mod drawing_settings;
 pub(crate) mod export;
 mod first_sheet;
+pub(crate) mod free_iso;
 pub(crate) mod gdt;
 pub(crate) mod note;
 mod panels;
@@ -42,6 +43,8 @@ pub struct State {
     note: Option<note::Draft>,
     gdt: Option<gdt::Draft>,
     view_edit: Option<panels::ViewEdit>,
+    /// A base view being tumbled by Free iso (#30653), until it is locked or cancelled.
+    tumble: Option<free_iso::Tumble>,
     detail: Option<detail::Draft>,
     detail_edit: Option<detail::DetailEdit>,
     breaks: Option<breaks::Draft>,
@@ -442,6 +445,7 @@ pub fn close_panel(app: &mut SolveApp) -> bool {
     app.drawing_workspace.placement = None;
     app.drawing_workspace.note = None;
     app.drawing_workspace.view_edit = None;
+    app.drawing_workspace.tumble = None;
     app.drawing_workspace.detail = None;
     app.drawing_workspace.detail_edit = None;
     app.drawing_workspace.breaks = None;
@@ -4490,5 +4494,87 @@ mod tests {
         h.step(&json!({"widget": "OK"})).unwrap();
         h.frames(2);
         assert_eq!(base_dir(&h, custom_id), ViewDirection::Named(NamedView::Top));
+    }
+
+    /// Free iso (#30653): the chip starts a tumble, a drag on the view turns it the way the model
+    /// orbits without writing anything, and Lock writes the direction it was left at as a looking
+    /// direction, one undo step, with the view where it was and its projected view following.
+    /// Cancel leaves the saved direction as it was.
+    #[test]
+    fn free_iso_tumbles_a_base_view_by_dragging_and_lock_saves_its_direction() {
+        use serde_json::json;
+        use solidcraft_engine::doc::drawing::view::ViewKind;
+        use solidcraft_engine::doc::drawing_view::ViewDirection;
+        use solidcraft_engine::geom::drawing_view::NamedView;
+
+        let mut h = Harness::new();
+        h.app.home.open = false;
+        h.app.run("solid.box", json!({"length":40,"width":20,"height":10})).unwrap();
+        enter(&mut h.app, true).unwrap();
+        h.app.run("drawing.create", json!({})).unwrap();
+        let made = h.app.run("drawing.view.base", json!({"sheet": "Sheet 1", "scale": "1:1", "position_mm": [120, 150]})).unwrap();
+        let base = solidcraft_engine::doc::ids::decode(made["view"].as_str().unwrap()).unwrap();
+        let made_right = h.app.run("drawing.view.projected", json!({"parent": made["view"], "side": "right"})).unwrap();
+        let right = solidcraft_engine::doc::ids::decode(made_right["view"].as_str().unwrap()).unwrap();
+        h.frames(4);
+
+        let base_dir = |h: &Harness| {
+            let drawing = h.app.session.drawing("drawing.inspect").unwrap();
+            let ViewKind::Base { view, .. } = drawing.view(base).unwrap().kind else { panic!("expected base view") };
+            view
+        };
+        let centre = |h: &Harness| h.app.session.drawing("drawing.inspect").unwrap().view_centre(base).unwrap();
+        let click_target = |h: &mut Harness, target: &str| {
+            let center = crate::scenario::rect_of(target).unwrap_or_else(|| panic!("missing target {target}")).center();
+            h.step(&json!({"click":[center.x, center.y]})).unwrap();
+            h.frames(3);
+        };
+        // The base view's centre on screen: paper millimetres on the A3 sheet.
+        let on_screen = |p: cad_values::Vec2| {
+            let paper = crate::scenario::rect_of("sheet:paper").unwrap();
+            [paper.left() + paper.width() * p.x as f32 / 420.0, paper.bottom() - paper.height() * p.y as f32 / 297.0]
+        };
+        let right_before = h.app.session.drawing("drawing.inspect").unwrap().resolve_view(right).unwrap().basis;
+        let place_before = centre(&h);
+        let steps_before = h.app.session.undo.len();
+
+        edit(&mut h.app, base, egui::pos2(400.0, 300.0));
+        h.frames(4);
+        click_target(&mut h, "drawing:edit:orientation:free_iso");
+        assert_eq!(free_iso::tumbling(&h.app), Some(base), "the chip starts tumbling the view");
+        assert_eq!(h.app.session.undo.len(), steps_before, "starting writes nothing");
+
+        let from = on_screen(place_before);
+        h.step(&json!({"drag": [from, [from[0] + 60.0, from[1] + 30.0]], "steps": 8})).unwrap();
+        h.frames(3);
+        assert_eq!(base_dir(&h), ViewDirection::Named(NamedView::Front), "a drag writes nothing");
+        assert_eq!(centre(&h), place_before, "a drag on a tumbling view does not move it");
+        let tumbled = free_iso::direction(&h.app, base).unwrap();
+        assert_eq!(tumbled.named_and_angle(), None, "the drag turned it off the named views: {tumbled:?}");
+
+        click_target(&mut h, "drawing:edit:free_iso:lock");
+        assert_eq!(base_dir(&h), tumbled, "Lock saves the direction the drag left");
+        assert!(matches!(base_dir(&h), ViewDirection::Looking(_)), "saved as a looking direction, not a corner");
+        assert_eq!(h.app.session.undo.len(), steps_before + 1, "one undo step");
+        assert_eq!(free_iso::tumbling(&h.app), None, "Lock ends the tumble");
+        assert_eq!(centre(&h), place_before, "the view stays where it is on the sheet");
+        let right_after = h.app.session.drawing("drawing.inspect").unwrap().resolve_view(right).unwrap().basis;
+        assert_ne!(right_after, right_before, "the projected view follows the locked direction");
+
+        // Tumbled again and cancelled: the saved direction is kept.
+        click_target(&mut h, "drawing:edit:orientation:free_iso");
+        let from = on_screen(centre(&h));
+        h.step(&json!({"drag": [from, [from[0] - 40.0, from[1]]], "steps": 6})).unwrap();
+        h.frames(3);
+        assert_ne!(free_iso::direction(&h.app, base), Some(tumbled));
+        h.step(&json!({"widget": "Cancel"})).unwrap();
+        h.frames(2);
+        assert_eq!(free_iso::tumbling(&h.app), None);
+        assert_eq!(base_dir(&h), tumbled);
+        assert_eq!(h.app.session.undo.len(), steps_before + 1);
+
+        h.app.run("edit.undo", json!({})).unwrap();
+        h.frames(2);
+        assert_eq!(base_dir(&h), ViewDirection::Named(NamedView::Front), "undo restores the front view");
     }
 }

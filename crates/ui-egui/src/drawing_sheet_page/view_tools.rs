@@ -18,6 +18,8 @@ use crate::{SolveApp, drawing_workspace};
 #[derive(Default)]
 pub(super) struct State {
     drag: Option<Drag>,
+    /// A drag on a view being tumbled by Free iso (#30653), which turns it instead of moving it.
+    tumbling: bool,
     /// A selected detail's region being reshaped on its parent.
     region: Option<super::detail_region::Drag>,
     /// The box round a dimension's text on paper, as of a revision: looked up once while the
@@ -108,6 +110,7 @@ pub(super) fn owns_drag(
         && !drawing_workspace::placing_break(app)
         && !drawing_workspace::placing_parts_list(app)
         && ((!tool && app.drawing_workspace.page.view_tools.drag.is_some())
+            || (!tool && app.drawing_workspace.page.view_tools.tumbling)
             || (!tool && app.drawing_workspace.page.view_tools.region.is_some())
             || (!tool && super::detail_region::owns(app, response, at, drawing, objects, stale))
             || dragging_dimension()
@@ -212,6 +215,7 @@ pub(super) fn over_text(app: &mut SolveApp, id: u64, point: Vec2, band: f64) -> 
 
 /// Cancel a view's drag; the selection stays (Escape clears it next).
 pub(super) fn clear(app: &mut SolveApp) -> bool {
+    app.drawing_workspace.page.view_tools.tumbling = false;
     let tools = &mut app.drawing_workspace.page.view_tools;
     let region = tools.region.take().is_some();
     tools.drag.take().is_some() || region
@@ -338,9 +342,21 @@ impl Canvas<'_> {
                 crate::dim_view::drag_end();
             }
         }
+        if navigating || (placing && !tool) {
+            state.tumbling = false;
+        }
         if placing && !tool {
             state.drag = None;
             state.region = None;
+        } else if !navigating
+            && !tool
+            && self.response.drag_started_by(PointerButton::Primary)
+            && let Some(view) = drawing_workspace::free_iso::tumbling(app)
+            && origin(app, self.response, self.at, self.objects).is_some_and(|(under, _)| under == view)
+        {
+            // A drag on a view being tumbled turns it the way the model orbits, and moves nothing.
+            state.drag = None;
+            state.tumbling = true;
         } else if !navigating
             && !tool
             && self.response.drag_started_by(PointerButton::Primary)
@@ -425,7 +441,15 @@ impl Canvas<'_> {
             let hover = self.response.hover_pos().filter(|point| !crate::shell::covered(app, *point));
             super::detail_region::paint(app, ui, self.painter, self.at, self.drawing, self.objects, self.stale, state.region, hover);
         }
-        if dragging_dimension() {
+        if state.tumbling {
+            if self.response.dragged_by(PointerButton::Primary) {
+                let delta = self.response.drag_delta();
+                drawing_workspace::free_iso::drag(app, delta.x, delta.y);
+            }
+            if self.response.drag_stopped() || !ui.input(|input| input.pointer.primary_down()) {
+                state.tumbling = false;
+            }
+        } else if dragging_dimension() {
             if let Some(pointer) = self.response.interact_pointer_pos()
                 && (self.response.dragged_by(PointerButton::Primary) || self.response.drag_stopped())
             {

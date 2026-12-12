@@ -1,0 +1,34 @@
+{
+  "en": {
+    "ui.drawing_panel.free_iso": "Free iso",
+    "ui.drawing_panel.free_iso_hint": "Drag the view on the sheet to turn it, then lock it."
+  },
+  "ar": {
+    "ui.drawing_panel.free_iso": "متساوي القياس حر",
+    "ui.drawing_panel.free_iso_hint": "اسحب العرض على الورقة لتدويره، ثم ثبّته."
+  },
+  "de": {
+    "ui.drawing_panel.free_iso": "Freie Isometrie",
+    "ui.drawing_panel.free_iso_hint": "Ziehen Sie die Ansicht auf dem Blatt, um sie zu drehen, und fixieren Sie sie dann."
+  },
+  "he": {
+    "ui.drawing_panel.free_iso": "איזומטרי חופשי",
+    "ui.drawing_panel.free_iso_hint": "גררו את המבט על הגיליון כדי לסובב אותו, ואז נעלו אותו."
+  },
+  "ja": {
+    "ui.drawing_panel.free_iso": "自由等角",
+    "ui.drawing_panel.free_iso_hint": "シート上のビューをドラッグして回転させ、固定します。"
+  },
+  "ko": {
+    "ui.drawing_panel.free_iso": "자유 등각",
+    "ui.drawing_panel.free_iso_hint": "시트에서 뷰를 끌어 회전한 다음 고정하세요."
+  },
+  "vi": {
+    "ui.drawing_panel.free_iso": "Đẳng cự tự do",
+    "ui.drawing_panel.free_iso_hint": "Kéo hình chiếu trên trang để xoay, rồi khóa lại."
+  },
+  "zh": {
+    "ui.drawing_panel.free_iso": "自由等轴测",
+    "ui.drawing_panel.free_iso_hint": "在图纸上拖动视图使其旋转，然后锁定。"
+  }
+}
