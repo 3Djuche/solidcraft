@@ -2064,6 +2064,68 @@ fn s2b_plane_intersections_global_closest_point_and_strict_branch_selection() {
         (chord_sum - want_len).abs() < 0.05,
         "270° arc length {chord_sum} vs expected {want_len}"
     );
+
+    // 6. Line trim projects endpoints onto the source line (never replaces it with a shifted
+    //    chord) and rejects collapsed spans.
+    let (line_trim, line_trim_ivl) = trim_curve_between_points(
+        &k,
+        &seg_ok,
+        seg_ok.natural_interval(),
+        Point3::new(1.0, 5.0 * tol, 0.0),
+        Point3::new(9.0, 5.0 * tol, 0.0),
+        None,
+        tol,
+    )
+    .unwrap();
+    let lt0 = line_trim.evaluate_point(&k, line_trim_ivl.min()).unwrap();
+    let lt1 = line_trim.evaluate_point(&k, line_trim_ivl.max()).unwrap();
+    assert!(
+        lt0.distance(Point3::new(1.0, 0.0, 0.0)) < 1e-12
+            && lt1.distance(Point3::new(9.0, 0.0, 0.0)) < 1e-12,
+        "line trim must project onto source line y=0, got {lt0:?} -> {lt1:?}"
+    );
+    assert!(
+        trim_curve_between_points(
+            &k,
+            &seg_ok,
+            seg_ok.natural_interval(),
+            Point3::new(5.0, 0.0, 0.0),
+            Point3::new(5.0, 0.0, 0.0),
+            None,
+            tol,
+        )
+        .is_err(),
+        "collapsed line trim must be rejected"
+    );
+
+    // 7. Full-loop trim re-anchors a closed curve when the requested vertex sits off the seam.
+    let top_v = Point3::new(0.0, r, 0.0);
+    let (reanchored, re_ivl) =
+        trim_curve_between_points(&k, &full_circle, circ_ivl, top_v, top_v, None, tol).unwrap();
+    assert!(
+        reanchored
+            .evaluate_point(&k, re_ivl.min())
+            .unwrap()
+            .distance(top_v)
+            < 1e-6,
+        "re-anchored full circle must start at requested vertex"
+    );
+    assert!(
+        reanchored
+            .evaluate_point(&k, re_ivl.max())
+            .unwrap()
+            .distance(top_v)
+            < 1e-6,
+        "re-anchored full circle must end at requested vertex"
+    );
+    assert!(
+        reanchored
+            .evaluate_point(&k, re_ivl.evaluate(0.5))
+            .unwrap()
+            .distance(Point3::new(0.0, -r, 0.0))
+            < 1e-6,
+        "re-anchored full circle midpoint must be opposite requested vertex"
+    );
 }
 
 #[test]
@@ -2210,47 +2272,52 @@ fn s2b_classify_edge_pair_sharp_tangent_step_and_tilting_spline() {
     stitch_faces(&mut k, &mut sewn, 1e-5, None, true).unwrap();
     sewn.refresh_cached_topology();
 
-    let sewn_plan = build_offset_sheets(
-        &k,
-        &mut sewn,
-        &OffsetSpec::SolidOffset { distance: 0.2 },
-        &opts,
-    )
-    .unwrap();
-    assert_eq!(sewn_plan.sheets.len(), 2);
     let sewn_tol = sewn.tolerance();
-    let mut shared_found = false;
-    for s in &sewn_plan.sheets {
-        let fu = face::p2::outer_faceuse(&sewn, s.source_face)
-            .unwrap()
-            .unwrap();
-        for lu in sewn.faceuse(fu).unwrap().loopuses.clone() {
-            if !loopuse::is_edge_loopuse(&sewn, lu).unwrap() {
-                continue;
-            }
-            for eu_a in eu1::loopuse_edgeuses(&sewn, lu).unwrap() {
-                let Some(eu_b) = eu1::radial(&sewn, eu_a).unwrap() else {
-                    continue;
-                };
-                let Some(fb) = eu1::face(&sewn, eu_b).unwrap() else {
-                    continue;
-                };
-                if fb == s.source_face {
+    for test_dist in [0.2, 0.0] {
+        let plan_d = build_offset_sheets(
+            &k,
+            &mut sewn,
+            &OffsetSpec::SolidOffset {
+                distance: test_dist,
+            },
+            &opts,
+        )
+        .unwrap();
+        assert_eq!(plan_d.sheets.len(), 2);
+        let mut shared_found = false;
+        for s in &plan_d.sheets {
+            let fu = face::p2::outer_faceuse(&sewn, s.source_face)
+                .unwrap()
+                .unwrap();
+            for lu in sewn.faceuse(fu).unwrap().loopuses.clone() {
+                if !loopuse::is_edge_loopuse(&sewn, lu).unwrap() {
                     continue;
                 }
-                let sb = &sewn_plan.sheets[sewn_plan.by_face[&(fb, SheetSide::Forward)].0];
-                let kind =
-                    classify_edge_pair(&k, &mut sewn, eu_a, eu_b, s, sb, sewn_tol, &opts).unwrap();
-                assert_eq!(
-                    kind,
-                    MitreKind::Sharp,
-                    "spline tilting between stations must be classified as Sharp, not TangentSame"
-                );
-                shared_found = true;
+                for eu_a in eu1::loopuse_edgeuses(&sewn, lu).unwrap() {
+                    let Some(eu_b) = eu1::radial(&sewn, eu_a).unwrap() else {
+                        continue;
+                    };
+                    let Some(fb) = eu1::face(&sewn, eu_b).unwrap() else {
+                        continue;
+                    };
+                    if fb == s.source_face {
+                        continue;
+                    }
+                    let sb = &plan_d.sheets[plan_d.by_face[&(fb, SheetSide::Forward)].0];
+                    let kind =
+                        classify_edge_pair(&k, &mut sewn, eu_a, eu_b, s, sb, sewn_tol, &opts)
+                            .unwrap();
+                    assert_eq!(
+                        kind,
+                        MitreKind::Sharp,
+                        "spline tilting between stations must be classified as Sharp at d={test_dist}"
+                    );
+                    shared_found = true;
+                }
             }
         }
+        assert!(shared_found, "stitched faces must share the straight edge");
     }
-    assert!(shared_found, "stitched faces must share the straight edge");
 }
 
 #[test]
@@ -2260,7 +2327,9 @@ fn s2b_sharp_mitre_curves_and_certified_offset_edges() {
     use solidcore::offset::construction::mitres::edges::{
         is_lamina_edge, offset_edge_curve, sharp_mitre_curves,
     };
-    use solidcore::offset::construction::mitres::sheets::build_offset_sheets;
+    use solidcore::offset::construction::mitres::sheets::{
+        build_offset_sheets, sheet_displacement_normal_at,
+    };
     use solidcore::offset::construction::mitres::{MitreOptions, OffsetSpec, SheetSide};
     use solidcore::offset::curve_on_surfaces::curve_on_surfaces;
     use solidcore::primitive::api_primitives::create_cylinder;
@@ -2423,7 +2492,33 @@ fn s2b_sharp_mitre_curves_and_certified_offset_edges() {
                         .unwrap(),
                         "offset edge must be proved on exact OffsetSurface (two_spans={two_spans})"
                     );
-                    // Check curved parabolic boundary edges specifically.
+                    // Verify traversal endpoints match the displaced edgeuse endpoints, and
+                    // check curved parabolic boundary edges stay at their source z height.
+                    let e_id = eu1::edge(&sheet, eu).unwrap().unwrap();
+                    let src_e = sheet.edge(e_id).unwrap();
+                    let src_c = src_e.curve.as_ref().unwrap();
+                    let src_ivl = src_e.interval;
+                    let (t_src0, t_src1) = if matches!(
+                        eu1::orientation(&sheet, eu).unwrap(),
+                        solidcore::nurbs::b_spline_surface_n_lib::p2::OrientType::Same
+                    ) {
+                        (src_ivl.min(), src_ivl.max())
+                    } else {
+                        (src_ivl.max(), src_ivl.min())
+                    };
+                    let src_p0 = src_c.evaluate_point(&k, t_src0).unwrap();
+                    let src_p1 = src_c.evaluate_point(&k, t_src1).unwrap();
+                    let n0 = sheet_displacement_normal_at(&k, s, src_p0, tol).unwrap();
+                    let n1 = sheet_displacement_normal_at(&k, s, src_p1, tol).unwrap();
+                    let exp_p0 = src_p0 + n0 * s.displacement;
+                    let exp_p1 = src_p1 + n1 * s.displacement;
+                    let off_p0 = off.curve.evaluate_point(&k, off.interval.min()).unwrap();
+                    let off_p1 = off.curve.evaluate_point(&k, off.interval.max()).unwrap();
+                    assert!(
+                        off_p0.distance(exp_p0) <= tol && off_p1.distance(exp_p1) <= tol,
+                        "offset rail endpoints ({off_p0:?}, {off_p1:?}) must match displaced edgeuse endpoints ({exp_p0:?}, {exp_p1:?})"
+                    );
+                    let const_z = ((src_p0.z - src_p1.z).abs() < 1e-9).then_some(src_p0.z);
                     if let CurveKind::BSpline(bsp) = off.curve.kind() {
                         assert!(
                             bsp.degree().unwrap() >= 2,
@@ -2439,6 +2534,13 @@ fn s2b_sharp_mitre_curves_and_certified_offset_edges() {
                                 err <= tol,
                                 "parabolic offset rail off distance 1 by {err} (two_spans={two_spans})"
                             );
+                            if let Some(z_want) = const_z {
+                                assert!(
+                                    (p.z - z_want).abs() <= tol,
+                                    "parabolic offset rail drifted from z={z_want} to {} (two_spans={two_spans})",
+                                    p.z
+                                );
+                            }
                         }
                         curved_checked += 1;
                     }
@@ -2498,8 +2600,15 @@ fn s2b_unified_step_walls_preserve_exact_conics_and_analytic_recognition() {
         )
         .unwrap(),
     );
-    let wall = build_step_wall_surface(&k, &c0, c0.natural_interval(), &c1, c1.natural_interval())
-        .unwrap();
+    let wall = build_step_wall_surface(
+        &k,
+        &c0,
+        c0.natural_interval(),
+        &c1,
+        c1.natural_interval(),
+        1e-6,
+    )
+    .unwrap();
     let SurfaceKind::Cone(cyl) = wall.kind() else {
         panic!("step wall between coaxial circles must recognize an exact cylinder");
     };
@@ -2556,9 +2665,15 @@ fn s2b_unified_step_walls_preserve_exact_conics_and_analytic_recognition() {
         )
         .unwrap(),
     );
-    let arc_wall =
-        build_step_wall_surface(&k, &a0, a0.natural_interval(), &a1, a1.natural_interval())
-            .unwrap();
+    let arc_wall = build_step_wall_surface(
+        &k,
+        &a0,
+        a0.natural_interval(),
+        &a1,
+        a1.natural_interval(),
+        1e-6,
+    )
+    .unwrap();
     let arc_wall_nurb = Surface::from(
         solidcore::topology::brep::p3::with_nurb(&k, &arc_wall)
             .unwrap()
@@ -2632,6 +2747,7 @@ fn s2b_unified_step_walls_preserve_exact_conics_and_analytic_recognition() {
         r_fwd.interval,
         &r_rev.curve,
         r_rev.interval,
+        tol,
     )
     .unwrap();
     // Verify the parabolic thicken end step wall lies identically in the plane z = 0 and
@@ -2653,4 +2769,122 @@ fn s2b_unified_step_walls_preserve_exact_conics_and_analytic_recognition() {
     }
     assert!(curve_on_surfaces(&k, &r_fwd.curve, r_fwd.interval, [&p_wall, &p_wall], tol).unwrap());
     assert!(curve_on_surfaces(&k, &r_rev.curve, r_rev.interval, [&p_wall, &p_wall], tol).unwrap());
+
+    // 4. Rotated-seam closed circular rails (c0 starts at +X, c1_rot starts 180° away at -X):
+    //    build_step_wall_surface must align the closed rail seams before ruling, recognizing
+    //    an untwisted exact radius-10 cylinder that proves both rails.
+    let c1_rot = Curve::from(
+        Ellipse::new_circle(
+            &k,
+            Point3::new(0.0, 0.0, 3.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Extent1d::from_min_max(0.0, 360.0),
+            10.0,
+            &EllipseOptions::default(),
+        )
+        .unwrap(),
+    );
+    let aligned_wall = build_step_wall_surface(
+        &k,
+        &c0,
+        c0.natural_interval(),
+        &c1_rot,
+        c1_rot.natural_interval(),
+        1e-6,
+    )
+    .unwrap();
+    let SurfaceKind::Cone(aligned_cyl) = aligned_wall.kind() else {
+        panic!("rotated-seam circular rails must align and recognize an exact cylinder");
+    };
+    assert!(aligned_cyl.is_cylinder());
+    assert!((aligned_cyl.bot_radius() - 10.0).abs() < 1e-12);
+    let aligned_nurb = Surface::from(
+        solidcore::topology::brep::p3::with_nurb(&k, &aligned_wall)
+            .unwrap()
+            .unwrap()
+            .into_owned(),
+    );
+    assert!(curve_on_surfaces(
+        &k,
+        &c0,
+        c0.natural_interval(),
+        [&aligned_nurb, &aligned_nurb],
+        1e-6
+    )
+    .unwrap());
+    assert!(curve_on_surfaces(
+        &k,
+        &c1_rot,
+        c1_rot.natural_interval(),
+        [&aligned_nurb, &aligned_nurb],
+        1e-6
+    )
+    .unwrap());
+
+    // 5. Analytic recognition guard: a localized out-of-plane bump strictly inside (0.12, 0.24)
+    //    (invisible to coarse 4x4 grids) must NOT be collapsed to a flat Plane; the exact ruled
+    //    BSplineSurface must be preserved and prove both rails via `curve_on_surfaces`.
+    let bump_knots = [
+        0.0, 0.0, 0.0, 0.0, 0.12, 0.15, 0.18, 0.21, 0.24, 1.0, 1.0, 1.0, 1.0,
+    ];
+    let mut bump_pts = Vec::with_capacity(9);
+    let mut flat_pts = Vec::with_capacity(9);
+    for i in 0..9 {
+        let x = 10.0 * (bump_knots[i + 1] + bump_knots[i + 2] + bump_knots[i + 3]) / 3.0;
+        let z = if i == 4 { 0.5 } else { 0.0 };
+        bump_pts.push(CPoint::new(x, 0.0, z, 1.0));
+        flat_pts.push(CPoint::new(x, 4.0, 0.0, 1.0));
+    }
+    let bump_rail = Curve::from(
+        solidcore::nurbs::b_spline_curve::p1::BSplineCurve::from_data(
+            3,
+            8,
+            bump_knots.len() - 1,
+            3,
+            &bump_pts,
+            &bump_knots,
+        )
+        .unwrap(),
+    );
+    let flat_rail = Curve::from(
+        solidcore::nurbs::b_spline_curve::p1::BSplineCurve::from_data(
+            3,
+            8,
+            bump_knots.len() - 1,
+            3,
+            &flat_pts,
+            &bump_knots,
+        )
+        .unwrap(),
+    );
+    let bump_wall = build_step_wall_surface(
+        &k,
+        &bump_rail,
+        bump_rail.natural_interval(),
+        &flat_rail,
+        flat_rail.natural_interval(),
+        1e-5,
+    )
+    .unwrap();
+    assert!(
+        !matches!(bump_wall.kind(), SurfaceKind::Plane(_)),
+        "localized out-of-plane bump on rail must not collapse to a flat Plane"
+    );
+    assert!(curve_on_surfaces(
+        &k,
+        &bump_rail,
+        bump_rail.natural_interval(),
+        [&bump_wall, &bump_wall],
+        1e-5,
+    )
+    .unwrap());
+    assert!(curve_on_surfaces(
+        &k,
+        &flat_rail,
+        flat_rail.natural_interval(),
+        [&bump_wall, &bump_wall],
+        1e-5,
+    )
+    .unwrap());
 }
