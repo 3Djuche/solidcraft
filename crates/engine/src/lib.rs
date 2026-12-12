@@ -5795,7 +5795,7 @@ impl Session {
             thickness: Default::default(),
             thickness_kept_count: Default::default(),
             thickness_request: 0,
-            thickness_limits: [None, None],
+            thickness_limits: [None, None, None],
             status_order: Vec::new(),
             status_activation: Vec::new(),
             single_surface_analysis: true,

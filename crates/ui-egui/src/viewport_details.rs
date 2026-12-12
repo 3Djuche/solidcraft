@@ -106,7 +106,10 @@ pub(crate) fn description(app: &SolveApp, effect: &StatusItem) -> Details {
             details.settings.push(field("radius", "ui.details_radius", length(app, radius_mm)));
         }
         StatusSetting::Thickness { min_mm, max_mm, method, focus, edge_margin_mm } => {
-            details.caption = Some(tr(msg!("ui.details_thickness_sharp_edge_note")));
+            details.caption = Some(match method {
+                solidcraft_engine::ThicknessMethod::Ray => tr(msg!("ui.details_thickness_caption")),
+                solidcraft_engine::ThicknessMethod::Ball => tr(msg!("ui.details_thickness_sharp_edge_note")),
+            });
             let method_idx = usize::from(method == solidcraft_engine::ThicknessMethod::Ball);
             let method_options = vec![tr(msg!("ui.details_thickness_method_ray")), tr(msg!("ui.details_thickness_method_ball"))];
             // Without a thickest wall, the field shows where the colours end (twice the thinnest);
