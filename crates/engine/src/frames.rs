@@ -442,7 +442,7 @@ impl Mapper<'_> {
         // picked and the bodies whose faces meet there, so a face of that body is found and a
         // body that only shares its place in the model does not make the pick ambiguous (#419).
         if !self.here {
-            remember(out.as_ref().and_then(vec3).unwrap_or(p), p, under.map(|(_, names)| names).unwrap_or_default());
+            remember(out.as_ref().and_then(vec3).unwrap_or(p), p, under.map(|(_, names)| names).unwrap_or_default(), m);
         }
         out
     }
@@ -975,6 +975,8 @@ struct Pick {
     /// The bodies whose faces meet there: the first is the body under it, more than one means
     /// the pick is ambiguous, and none that no face is under it.
     bodies: Vec<String>,
+    /// The frame the pick was taken into (the placement of the body under it).
+    frame: Mat,
 }
 
 /// How many picks of one command are remembered (a command takes few).
@@ -984,12 +986,12 @@ const MAX_PICK_BODIES: usize = 64;
 
 /// Remember where a pick was made and the bodies whose faces meet there, against the point the
 /// command sees.
-fn remember(local: Vec3, world: Vec3, names: Vec<String>) {
+fn remember(local: Vec3, world: Vec3, names: Vec<String>, frame: Mat) {
     let bodies: Vec<String> = names.into_iter().take(MAX_PICK_BODIES).collect();
     PICKS.with(|picks| {
         let mut picks = picks.borrow_mut();
         if picks.len() < MAX_PICKS {
-            picks.push(Pick { local, world, bodies });
+            picks.push(Pick { local, world, bodies, frame });
         }
     });
 }
@@ -1004,6 +1006,12 @@ pub(crate) fn picked(point: Vec3) -> Option<Vec<String>> {
 /// 0, as [`picked_world`] does), when it was picked on a face.
 pub(crate) fn picked_nth(point: Vec3, nth: usize) -> Option<Vec<String>> {
     PICKS.with(|picks| picks.borrow().iter().filter(|p| p.local == point).nth(nth).filter(|p| !p.bodies.is_empty()).map(|p| p.bodies.clone()))
+}
+
+/// The frame the running command's pick seen at `point` was taken into, when it was picked on a
+/// face: other world points that go with the pick (a hole's To Object point) go into it too.
+pub(crate) fn picked_frame(point: Vec3) -> Option<Mat> {
+    PICKS.with(|picks| picks.borrow().iter().find(|p| p.local == point && !p.bodies.is_empty()).map(|p| p.frame))
 }
 
 /// Where the running command's `nth` pick seen at `point` was picked (counting from 0: two picks
@@ -1891,7 +1899,7 @@ fn map_local_with_input(
                 Pick if free_hole_position && *k == "position" => {
                     let local = m.make(v);
                     if let Some(p) = crate::params::vec3(v) {
-                        remember(local.as_ref().and_then(vec3).unwrap_or(p), p, Vec::new());
+                        remember(local.as_ref().and_then(vec3).unwrap_or(p), p, Vec::new(), m.f.active);
                     }
                     local
                 }
