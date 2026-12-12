@@ -102,15 +102,16 @@ pub struct MitreOptions {
     /// Angular threshold (radians) below which two faces meeting at an edge are classified
     /// as tangent.
     pub tangency_tol_rad: f64,
-    /// Angular tolerance (radians) passed to surface-surface intersection.
-    pub angle_tol_rad: f64,
+    /// SSI tracer step-angle limit (radians) passed to surface-surface intersection.
+    /// This controls marching step curvature during tracing, not a tangency or mitre tolerance.
+    pub ssi_angle_tol_rad: f64,
 }
 
 impl Default for MitreOptions {
     fn default() -> Self {
         Self {
             tangency_tol_rad: 1e-3,
-            angle_tol_rad: 20.0 * PI / 180.0,
+            ssi_angle_tol_rad: 20.0 * PI / 180.0,
         }
     }
 }

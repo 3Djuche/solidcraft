@@ -2887,4 +2887,45 @@ fn s2b_unified_step_walls_preserve_exact_conics_and_analytic_recognition() {
         1e-5,
     )
     .unwrap());
+
+    // 6. Rotated-seam + opposite-winding closed circle aligns seam and reverses winding;
+    //    closed-vs-open rail mismatch is refused.
+    let c1_rot_rev = Curve::from(
+        Ellipse::new_circle(
+            &k,
+            Point3::new(0.0, 0.0, 3.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Extent1d::from_min_max(0.0, 360.0),
+            10.0,
+            &EllipseOptions::default(),
+        )
+        .unwrap(),
+    );
+    let rev_wall = build_step_wall_surface(
+        &k,
+        &c0,
+        c0.natural_interval(),
+        &c1_rot_rev,
+        c1_rot_rev.natural_interval(),
+        1e-6,
+    )
+    .unwrap();
+    let SurfaceKind::Cone(rev_cyl) = rev_wall.kind() else {
+        panic!("opposite-winding rotated-seam circles must align and recognize an exact cylinder");
+    };
+    assert!(rev_cyl.is_cylinder());
+    assert!((rev_cyl.bot_radius() - 10.0).abs() < 1e-12);
+    assert!(
+        build_step_wall_surface(
+            &k,
+            &c0,
+            c0.natural_interval(),
+            &a0,
+            a0.natural_interval(),
+            1e-6,
+        )
+        .is_err(),
+        "closed-vs-open step-wall rail mismatch must be refused"
+    );
 }
