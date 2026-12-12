@@ -8378,7 +8378,7 @@ fn paint_preview_sphere(painter: &egui::Painter, proj: &Proj, center: [f64; 3], 
     let tilt = up * tilt_c + back * tilt_s;
     for k in 0..=24 {
         let ang = std::f64::consts::TAU * (k as f64) / 24.0;
-        let (ca, sa) = (ang.cos(), ang.sin());
+        let (ca, sa) = (ang.det_cos(), ang.det_sin());
         let p = c + (right * ca + tilt * sa) * radius;
         if let Some(sp) = proj.to_screen(p) {
             ring.push(sp);
