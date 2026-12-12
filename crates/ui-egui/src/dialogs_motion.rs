@@ -1349,7 +1349,15 @@ pub fn rows(app: &mut SolveApp, host: &mut impl ToolBody, k: &mut Mo, inputs: &m
                     .flatten()
                     .map(|u| {
                         let text = |k: &str| u[k].as_str().unwrap_or_default().to_owned();
-                        format!("{}: {} · {} ({})", tr!("render.children.not_checked"), text("occurrence"), text("body"), text("reason"))
+                        let (occurrence, body) = (text("occurrence"), text("body"));
+                        match u["code"].as_str().unwrap_or_default() {
+                            "mesh" => tr!("ui.contact_unchecked_mesh", occurrence = &occurrence, body = &body),
+                            "placement" => tr!("ui.contact_unchecked_placement", occurrence = &occurrence, body = &body),
+                            "tessellation" => tr!("ui.contact_unchecked_tessellation", occurrence = &occurrence, body = &body),
+                            "partly" => tr!("ui.contact_unchecked_partly", occurrence = &occurrence, body = &body),
+                            "not_in_component" => tr!("ui.contact_unchecked_not_in_component", body = &body),
+                            _ => tr!("ui.contact_unchecked_other", occurrence = &occurrence, body = &body),
+                        }
                     })
                     .collect();
                 if !unchecked.is_empty() {

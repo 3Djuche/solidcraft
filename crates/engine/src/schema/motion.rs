@@ -446,9 +446,10 @@ pub struct ContactCheck {
     pub collisions: Vec<ContactCollision>,
     /// Bodies of an active contact set that were not checked, or only partly, and why: a mesh
     /// body, or one whose tessellation or placement failed (pairs with them are not in
-    /// `collisions` whether or not they pass through each other), or one with more sample points
+    /// `collisions` whether or not they pass through each other), one with more sample points
     /// than the check tests against another body, where none of those tested found a collision
-    /// (the pair is not known to be clear). Absent when every body was checked whole.
+    /// (the pair is not known to be clear), or under Enable All Contact a body in no component. Absent
+    /// when every body was checked whole.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unchecked: Vec<ContactUnchecked>,
     /// In the warn parameter-check mode: what the call's parameters got wrong.
@@ -459,11 +460,16 @@ pub struct ContactCheck {
 /// A body `contact.check` could not check.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct ContactUnchecked {
-    /// The contact set member (occurrence) the body is in.
+    /// The contact set member (occurrence) the body is in; empty for a body in no component.
     pub occurrence: String,
     /// The body's name.
     pub body: String,
-    /// Why it was not checked.
+    /// Why, as a stable code: `mesh` (a mesh body), `placement` (its placement could not be
+    /// applied), `tessellation` (it could not be tessellated), `partly` (only part of it was
+    /// checked: more sample points than the check tests against another body) or
+    /// `not_in_component` (Enable All Contact checks the bodies of components; this one is in none).
+    pub code: String,
+    /// Why it was not checked, in English.
     pub reason: String,
 }
 

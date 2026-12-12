@@ -725,6 +725,7 @@ fn contact_check_names_the_bodies_it_could_not_check() {
     assert_eq!(unchecked.len(), 1, "{r}");
     assert_eq!((&unchecked[0]["occurrence"], &unchecked[0]["body"]), (&json!("Scanned:1"), &json!(scan)), "{r}");
     assert!(unchecked[0]["reason"].as_str().is_some_and(|w| w.contains("mesh body")), "{r}");
+    assert_eq!(unchecked[0]["code"], "mesh", "{r}");
     // A set whose bodies are all checked says nothing more.
     let mut s = hinged_plates(240.0);
     let r = run(&mut s, "contact.check", json!({}));
@@ -761,7 +762,40 @@ fn contact_check_names_a_body_it_only_partly_checked() {
     let named: Vec<(&str, &str)> = unchecked.iter().map(|u| (u["occurrence"].as_str().unwrap_or(""), u["body"].as_str().unwrap_or(""))).collect();
     assert_eq!(named, [("Solid:1", "Block"), ("Ball:1", "Sphere")], "{r}");
     assert!(unchecked.iter().all(|u| u["reason"].as_str().is_some_and(|w| w.starts_with("only part of it was checked"))), "{r}");
+    assert!(unchecked.iter().all(|u| u["code"] == "partly"), "{r}");
     assert_eq!(pushed["collisions"].as_array().map(Vec::len), Some(1), "pushed in, the collision is found with the cap too: {pushed}");
+}
+
+/// #29845: Enable All Contact checks the bodies of every component against each other. A body
+/// made in the root is in no component, so it was left out with no word: here a block in the root
+/// that a part's block passes through read "no collision". It is still not checked, but the reply
+/// names it (no occurrence, code `not_in_component`). A contact set that names its occurrences
+/// leaves the root body out by definition and says nothing about it.
+#[test]
+fn contact_all_names_a_body_in_no_component() {
+    let mut s = Session::default();
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "operation": "new", "body_name": "Loose"}));
+    run(&mut s, "component.create", json!({"name": "Part", "parent": "root", "grounded": false}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [5, 5, 5], "operation": "new", "body_name": "Inside"}));
+    run(&mut s, "component.activate", json!({"component": "root"}));
+    run(&mut s, "component.create", json!({"name": "Other", "parent": "root", "grounded": false}));
+    run(&mut s, "solid.box", json!({"length": 10, "width": 10, "height": 10, "corner": [40, 0, 0], "operation": "new", "body_name": "Apart"}));
+    run(&mut s, "component.activate", json!({"component": "root"}));
+    run(&mut s, "contact.enable_all", json!({}));
+    let r = run(&mut s, "contact.check", json!({}));
+    assert_eq!(r["collisions"].as_array().map(Vec::len), Some(0), "the parts are apart: {r}");
+    let unchecked = r["unchecked"].as_array().unwrap_or_else(|| panic!("the root body is named: {r}"));
+    assert_eq!(unchecked.len(), 1, "{r}");
+    assert_eq!(
+        (&unchecked[0]["occurrence"], &unchecked[0]["body"], &unchecked[0]["code"]),
+        (&json!(""), &json!("Loose"), &json!("not_in_component")),
+        "{r}"
+    );
+    // A set naming its occurrences: the root body is not a member, and nothing is said of it.
+    run(&mut s, "contact.disable_all", json!({}));
+    run(&mut s, "contact.create", json!({"occurrences": ["Part:1", "Other:1"]}));
+    let r = run(&mut s, "contact.check", json!({}));
+    assert!(r.get("unchecked").is_none(), "{r}");
 }
 
 #[test]

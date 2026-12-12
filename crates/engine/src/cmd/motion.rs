@@ -344,7 +344,7 @@ fn placed(s: &Session) -> Vec<(Vec<u64>, Body)> {
 /// Every body placed through an occurrence: its occurrence path, its name, and the body in world
 /// place, or why it can't be checked for contact (a mesh body, or a placement the kernel
 /// refused).
-fn placed_named(s: &Session) -> Vec<(Vec<u64>, String, std::result::Result<Body, &'static str>)> {
+fn placed_named(s: &Session) -> Vec<(Vec<u64>, String, std::result::Result<Body, NotChecked>)> {
     let st = s.model.state();
     let mut out = Vec::new();
     for (comp, path, m) in s.doc.placements() {
@@ -353,30 +353,72 @@ fn placed_named(s: &Session) -> Vec<(Vec<u64>, String, std::result::Result<Body,
         }
         for b in st.bodies.iter().filter(|b| s.doc.model_body_component(b) == comp) {
             if b.body.is_mesh() {
-                out.push((path.clone(), b.name.clone(), Err("a mesh body is not checked for contact")));
+                out.push((path.clone(), b.name.clone(), Err(NotChecked::Mesh)));
                 continue;
             }
             // Moving a body into another component preserves its world placement using an
             // offset from its authoring frame. Contact and explode centres must use that
             // same offset as display and physical properties.
             let frame = s.doc.model_body_offset(b).map(|offset| solidcraft_doc::mat_mul(&m, offset)).unwrap_or(m);
-            let placed = solidcraft_kernel::transform_matrix(&b.body, frame).map_err(|_| "its placement could not be applied");
+            let placed = solidcraft_kernel::transform_matrix(&b.body, frame).map_err(|_| NotChecked::Placement);
             out.push((path.clone(), b.name.clone(), placed));
         }
     }
     out
 }
 
+/// Why a body of an active contact set was not checked, or only partly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NotChecked {
+    /// A mesh body.
+    Mesh,
+    /// The kernel refused its placement.
+    Placement,
+    /// Its tessellation failed.
+    Unmeshed,
+    /// Its tessellation has more sample points or edges than [`SAMPLE_CAP`], and none of those
+    /// tested found a collision.
+    Partly,
+    /// It is in no component, under Enable All Contact, which checks the bodies of components.
+    NotInComponent,
+}
+
+impl NotChecked {
+    /// The stable code the reply carries, for a translated message.
+    pub fn code(self) -> &'static str {
+        match self {
+            NotChecked::Mesh => "mesh",
+            NotChecked::Placement => "placement",
+            NotChecked::Unmeshed => "tessellation",
+            NotChecked::Partly => "partly",
+            NotChecked::NotInComponent => "not_in_component",
+        }
+    }
+
+    /// The reason in English, for the reply.
+    pub fn reason(self) -> &'static str {
+        match self {
+            NotChecked::Mesh => "a mesh body is not checked for contact",
+            NotChecked::Placement => "its placement could not be applied",
+            NotChecked::Unmeshed => "it could not be tessellated",
+            NotChecked::Partly => {
+                "only part of it was checked: its tessellation has more than 200000 sample points or edges, the most the check tests against another body"
+            }
+            NotChecked::NotInComponent => "it is in no component; Enable All Contact checks the bodies of components",
+        }
+    }
+}
+
 /// A body of an active contact set that was left out of the check, and why (#29845: it used to be
 /// left out with no word, so the check could say "no collision" for a pair it never looked at).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Unchecked {
-    /// The member occurrence's name.
+    /// The member occurrence's name (empty for a body in no component).
     pub occurrence: String,
     /// The body's name.
     pub body: String,
     /// Why it was not checked.
-    pub reason: &'static str,
+    pub why: NotChecked,
 }
 
 /// Pairs of bodies in one active contact set that pass through each other: (occurrence names),
@@ -395,12 +437,20 @@ pub fn collisions(s: &Session) -> (Vec<(String, String, f64)>, Vec<Unchecked>) {
     let name = |id: u64| s.doc.occurrences.iter().find(|o| o.id == id).map(|o| o.name.clone()).unwrap_or_default();
     let mut out = Vec::new();
     let mut unchecked = Vec::new();
-    let mut skip = |occurrence: u64, body: &str, reason: &'static str| {
-        let u = Unchecked { occurrence: name(occurrence), body: body.to_string(), reason };
+    let mut skip = |occurrence: u64, body: &str, why: NotChecked| {
+        let u = Unchecked { occurrence: name(occurrence), body: body.to_string(), why };
         if !unchecked.contains(&u) {
             unchecked.push(u);
         }
     };
+    // Enable All Contact checks the bodies of every component against each other. A body in no
+    // component (made in the root) is named rather than left out with no word.
+    if a.contact_all {
+        let st = s.model.state();
+        for b in st.bodies.iter().filter(|b| s.doc.model_body_component(b) == 0) {
+            skip(0, &b.name, NotChecked::NotInComponent);
+        }
+    }
     for set in &sets {
         // The member of the set each body belongs to (its innermost occurrence in the set).
         let member = |path: &Vec<u64>| path.iter().rev().find(|o| set.contains(o)).copied();
@@ -413,29 +463,21 @@ pub fn collisions(s: &Session) -> (Vec<(String, String, f64)>, Vec<Unchecked>) {
                     tagged.push((o, b));
                     names.push(body_name);
                 }
-                Err(reason) => skip(o, body_name, reason),
+                Err(why) => skip(o, body_name, *why),
             }
         }
         let (pairs, unchecked_here) = collide_set(&tagged);
         for (a, b, v) in pairs {
             out.push((name(a), name(b), v));
         }
-        for (i, reason) in unchecked_here {
+        for (i, why) in unchecked_here {
             if let (Some((o, _)), Some(body_name)) = (tagged.get(i), names.get(i)) {
-                skip(*o, body_name, reason);
+                skip(*o, body_name, why);
             }
         }
     }
     (out, unchecked)
 }
-
-/// Why a body was not tessellated, so a pair it is in went unchecked.
-const UNMESHED: &str = "it could not be tessellated";
-/// Why a body was only partly checked: its tessellation gave more sample points or edges than
-/// [`SAMPLE_CAP`], so only the first of them were tested against a body it meets, and no
-/// collision was found among those.
-const PARTLY_CHECKED: &str =
-    "only part of it was checked: its tessellation has more than 200000 sample points or edges, the most the check tests against another body";
 
 /// The colliding pairs of one contact set, in pair order, and the bodies (by index into `tagged`,
 /// with why) that a pair went unchecked or only partly checked for: a pair needed a body whose
@@ -443,7 +485,7 @@ const PARTLY_CHECKED: &str =
 /// was found among the ones tested. Each body is tessellated at most once, the first time a pair
 /// needs it, and not at all when its exact box keeps it apart from every body it is paired with
 /// (#29794).
-fn collide_set(tagged: &[(u64, &Body)]) -> (Vec<(u64, u64, f64)>, Vec<(usize, &'static str)>) {
+fn collide_set(tagged: &[(u64, &Body)]) -> (Vec<(u64, u64, f64)>, Vec<(usize, NotChecked)>) {
     let meshes: Vec<OnceCell<Option<_>>> = tagged.iter().map(|_| OnceCell::new()).collect();
     let mesh = |i: usize| {
         meshes[i]
@@ -457,10 +499,10 @@ fn collide_set(tagged: &[(u64, &Body)]) -> (Vec<(u64, u64, f64)>, Vec<(usize, &'
     let boxes: Vec<OnceCell<Option<Aabb3>>> = tagged.iter().map(|_| OnceCell::new()).collect();
     let exact = |i: usize| *boxes[i].get_or_init(|| tagged[i].1.exact_bounds().ok());
     let mut out = Vec::new();
-    let mut unchecked: Vec<(usize, &'static str)> = Vec::new();
-    let mut note = |k: usize, reason: &'static str| {
-        if !unchecked.contains(&(k, reason)) {
-            unchecked.push((k, reason));
+    let mut unchecked: Vec<(usize, NotChecked)> = Vec::new();
+    let mut note = |k: usize, why: NotChecked| {
+        if !unchecked.contains(&(k, why)) {
+            unchecked.push((k, why));
         }
     };
     for (i, (oa, ba)) in tagged.iter().enumerate() {
@@ -480,7 +522,7 @@ fn collide_set(tagged: &[(u64, &Body)]) -> (Vec<(u64, u64, f64)>, Vec<(usize, &'
                     (None, cut) => {
                         for (k, short) in [(i, cut[0]), (j, cut[1])] {
                             if short {
-                                note(k, PARTLY_CHECKED);
+                                note(k, NotChecked::Partly);
                             }
                         }
                     }
@@ -488,7 +530,7 @@ fn collide_set(tagged: &[(u64, &Body)]) -> (Vec<(u64, u64, f64)>, Vec<(usize, &'
                 (ma, mb) => {
                     for (k, m) in [(i, ma), (j, mb)] {
                         if m.is_none() {
-                            note(k, UNMESHED);
+                            note(k, NotChecked::Unmeshed);
                         }
                     }
                 }
@@ -1146,8 +1188,10 @@ fn list_sets(s: &mut Session, _p: &Value) -> Result<Value> {
 fn check(s: &mut Session, _p: &Value) -> Result<Value> {
     let (found, unchecked) = collisions(s);
     let collisions = found.into_iter().map(|(a, b, depth_mm)| ContactCollision { a, b, depth_mm }).collect();
-    let unchecked =
-        unchecked.into_iter().map(|u| ContactUnchecked { occurrence: u.occurrence, body: u.body, reason: u.reason.to_string() }).collect();
+    let unchecked = unchecked
+        .into_iter()
+        .map(|u| ContactUnchecked { occurrence: u.occurrence, body: u.body, code: u.why.code().to_string(), reason: u.why.reason().to_string() })
+        .collect();
     typed_reply("contact.check", ContactCheck { collisions, unchecked, param_warnings: Vec::new() })
 }
 
