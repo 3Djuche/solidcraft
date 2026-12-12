@@ -219,6 +219,7 @@ const MARK: Palette = Palette {
         thickness_clip: [[0.01, 0.02, 0.03], [0.97, 0.98, 0.99]],
         hatch: true,
     },
+    kernel_kinds: solidcraft_color::KernelKindColors::DEFAULT,
 };
 
 /// Each curve's lines at x = its index, so a line tells which curve it draws.
